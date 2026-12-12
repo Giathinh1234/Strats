@@ -497,7 +497,7 @@ export function ChatScreen() {
         </div>
         <div className="chat__sessions-foot">
           <Badge tone={hostLive ? 'accent' : 'muted'} dot>{hostLive ? 'host conversations' : 'demo conversation'}</Badge>
-          <p>{hostLive ? 'Saved by the App Host, the same chats the rest of Strata uses.' : 'The host is offline, so this conversation is local demo data.'}</p>
+          <p>{hostLive ? 'Saved by the App Host, the same chats the rest of The Strats uses.' : 'The host is offline, so this conversation is local demo data.'}</p>
         </div>
       </aside>
 
@@ -537,7 +537,7 @@ export function ChatScreen() {
             <div className="chat__empty">
               <span className="chat__empty-mark"><Icon name="sparkles" size={28} /></span>
               <h2>Ask the model anything.</h2>
-              <p>{hostLive ? 'The conversation is saved by the App Host. Load a model in Models or with the CLI before sending.' : 'The host is offline, so the shell is in demo mode. Start Strata and this screen uses the real model.'}</p>
+              <p>{hostLive ? 'The conversation is saved by the App Host. Load a model in Models or with the CLI before sending.' : 'The host is offline, so the shell is in demo mode. Start The Strats and this screen uses the real model.'}</p>
               <div className="chat__suggestions">
                 {suggestions.map((suggestion) => (
                   <button key={suggestion} type="button" className="suggestion" onClick={() => { setDraft(suggestion); input.current?.focus(); }}>{suggestion}</button>

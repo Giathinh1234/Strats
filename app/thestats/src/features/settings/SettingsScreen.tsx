@@ -52,7 +52,7 @@ export function SettingsScreen() {
     try {
       const result = await linkOpenCode();
       setOcStatus({ configPath: result.configPath, linked: true, models: result.models });
-      toast(`Linked ${result.models.length} model${result.models.length === 1 ? '' : 's'} to OpenCode as provider "strata". Restart OpenCode to pick it up.`, 'success');
+      toast(`Linked ${result.models.length} model${result.models.length === 1 ? '' : 's'} to OpenCode as provider "strats". Restart OpenCode to pick it up.`, 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The models could not be linked to OpenCode.', 'danger');
     } finally {
@@ -65,7 +65,7 @@ export function SettingsScreen() {
     try {
       await unlinkOpenCode();
       setOcStatus((s) => (s ? { ...s, linked: false, models: [] } : s));
-      toast('Removed the "strata" provider from OpenCode. Your other providers are untouched.', 'success');
+      toast('Removed the "strats" provider from OpenCode. Your other providers are untouched.', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The provider could not be removed.', 'danger');
     } finally {
@@ -100,7 +100,7 @@ export function SettingsScreen() {
             />
           </Field>
           <div className="settings-row">
-            <div><strong>Demo data when offline</strong><span>Keep the shell useful when the Strata host is not running.</span></div>
+            <div><strong>Demo data when offline</strong><span>Keep the shell useful when The Strats host is not running.</span></div>
             <button
               type="button"
               role="switch"
@@ -215,7 +215,7 @@ export function SettingsScreen() {
             <Button variant="primary" icon="command" loading={ocBusy} onClick={() => void linkOpenCodeNow()}>Link models to OpenCode</Button>
             <Button variant="ghost" loading={ocBusy} disabled={!ocStatus?.linked} onClick={() => void unlinkOpenCodeNow()}>Unlink</Button>
           </div>
-          <p className="fine">Adds one <code>strata</code> provider pointing at this app's local API (<code>127.0.0.1:47837/v1</code>) with every installed model. Your other providers and settings stay untouched, a timestamped backup is written first, and an invalid config is refused rather than overwritten. Restart OpenCode after linking so it picks the models up. A model answers in OpenCode while it is loaded here.</p>
+          <p className="fine">Adds one <code>strats</code> provider pointing at this app's local API (<code>127.0.0.1:47837/v1</code>) with every installed model. Your other providers and settings stay untouched, a timestamped backup is written first, and an invalid config is refused rather than overwritten. Restart OpenCode after linking so it picks the models up. A model answers in OpenCode while it is loaded here.</p>
         </Card>
 
         <Card>
@@ -224,14 +224,14 @@ export function SettingsScreen() {
             <div className="about__mark"><img src="/brand/strats-mark-dark.svg" alt="" width={36} height={36} /></div>
             <div>
               <h3>The Strats <span className="muted">v0.1.1</span></h3>
-              <p>A modular front end for Strata. The stats screen, the model library, the chat shell and the consent-first thermal helper are separate pieces.</p>
+              <p>A modular front end for The Strats. The stats screen, the model library, the chat shell and the consent-first thermal helper are separate pieces.</p>
             </div>
           </div>
           <div className="about__links">
-            <a href="https://github.com/Giathinh1234/Strata" target="_blank" rel="noreferrer"><Icon name="external" size={15} /> Fork on GitHub</a>
+            <a href="https://github.com/Giathinh1234/Strats" target="_blank" rel="noreferrer"><Icon name="external" size={15} /> Fork on GitHub</a>
             <button type="button" onClick={reset}><Icon name="refresh" size={15} /> Reset preferences</button>
           </div>
-          <p className="fine">The original Strata shell lives in <code>app/host</code>. This fork lives in <code>app/thestats</code> and reuses the same host API and brand.</p>
+          <p className="fine">The classic shell lives in <code>app/host</code>. This fork lives in <code>app/thestats</code> and reuses the same host API.</p>
         </Card>
       </div>
     </div>

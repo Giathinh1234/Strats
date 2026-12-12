@@ -37,13 +37,13 @@ test('2: pictures are on by default; a missing reader says nothing wordy and sav
   assert.match(readFileSync(new URL('../src/lib/pictures-choice.ts', import.meta.url), 'utf8'), /installed\.visionEnabled === false && \(installed\.visionPrepared !== false \|\| installed\.visionChosen === true\)\) return 'no'/);   // since 0.2.14 an off with the marker (ui_vision_chosen) holds too: tests/pictures-hold.test.mjs
 });
 
-test('6: the conversation context opens at 128K for every configuration, or the model largest size when that is smaller; a warning, never a refusal', async () => {
+test('6: the conversation context opens at 256K for every configuration that offers it, or the model largest size when that is smaller; a warning, never a refusal', async () => {
   const { defaultContext, openingContext, contextIsTight, DEFAULT_CONTEXT } = await lib('src/lib/default-context.ts');
-  assert.equal(DEFAULT_CONTEXT, 131072);
-  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144]), 131072);
-  assert.equal(defaultContext([8192, 32768, 65536]), 65536, 'a model whose largest size is under 128K opens at its largest');
-  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144, 524288, 1048576]), 131072);
-  assert.equal(defaultContext(undefined), 131072);
+  assert.equal(DEFAULT_CONTEXT, 262144);
+  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144]), 262144);
+  assert.equal(defaultContext([8192, 32768, 65536]), 65536, 'a model whose largest size is under 256K opens at its largest');
+  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144, 524288, 1048576]), 262144);
+  assert.equal(defaultContext(undefined), 262144);
   assert.equal(openingContext(32768, [8192, 32768, 131072]), 131072, 'a saved 32K is the old default, not a choice');
   assert.equal(openingContext(65536, [8192, 32768, 65536, 131072]), 65536, 'a size that was chosen is kept');
   assert.equal(openingContext(undefined, [8192, 131072]), 131072);
@@ -63,7 +63,7 @@ test('6: the conversation context opens at 128K for every configuration, or the 
   assert.ok(!/setContext\([^)]*contextIsTight/.test(models), 'the warning never changes the context');
   assert.match(models, /cache=\{\{ context, kv, drafter: fitDrafter \}\}/, 'the version list follows the chosen context, as the card does');
   const guided = read('src/components/GuidedSetup.tsx');
-  assert.match(guided, /const context = pickedContext \?\? defaultContext\(contextList\)/, 'first-run opens at 128K on every card too');
+  assert.match(guided, /const context = pickedContext \?\? defaultContext\(contextList\)/, 'first-run opens at 256K on every card too');
   assert.ok(!/OLD_DEFAULT_CONTEXT|contextIsTight\(topCardGb, DEFAULT_CONTEXT/.test(guided), 'no fallback to 32K on a tight card');
   assert.match(guided, /contextIsTight\(topCardGb, context, 'int8', version\?\.context_fit\) \? <p className="small muted native-spill-note">/, 'the same inline warning, nothing lowered');
 });
@@ -192,9 +192,9 @@ test('the tune dialog also runs without pictures and saves nothing when the engi
   assert.match(host, /args\.contextChosen===true\|\|JSON\.stringify\(cfg\[USER_KEY\]/, 'a load that carries the context marker writes it to the saved settings');
 });
 
-test('owner 11-01 (second decision): 128K on every card and in first-run setup', async () => {
+test('owner decision superseding 11-01: 256K on every card that offers it and in first-run setup', async () => {
   const { defaultContext, openingContext } = await lib('src/lib/default-context.ts');
-  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144]), 131072, '128K');
+  assert.equal(defaultContext([8192, 32768, 65536, 131072, 262144]), 262144, '256K');
   assert.equal(defaultContext([8192, 32768, 65536]), 65536, 'a model that stops at 64K opens at its largest');
   assert.equal(openingContext(8192, [8192, 32768, 131072]), 8192, 'an 8K is a choice (Terminal setups for small cards write it)');
   const guided = read('src/components/GuidedSetup.tsx');

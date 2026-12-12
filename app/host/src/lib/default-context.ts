@@ -1,15 +1,15 @@
 import { BASE_CONTEXT, cacheGb, DENSE_GB, MTP_VRAM_GB, ownPathFits, type ContextFit } from './native-fit';
 
 /**
- * The conversation context a model opens with: 128K for every configuration, unless the person picks another (owner, 11-01). Where the
- * model's own largest choice is under 128K, that largest choice. The engine's own recommendation (catalog.recommendation.context, which the
- * Terminal still uses) is not what the app opens with.
+ * The conversation context a model opens with: 256K for every configuration that offers it, unless the person picks another (owner decision,
+ * superseding 11-01). Where the model's own largest choice is under 256K, that largest choice. The engine's own recommendation
+ * (catalog.recommendation.context, which the Terminal still uses) is not what the app opens with.
  */
-export const DEFAULT_CONTEXT = 131072;
+export const DEFAULT_CONTEXT = 262144;
 /** What the Models page used to open with: a saved model that holds exactly this has never had a context chosen for it. */
 export const OLD_DEFAULT_CONTEXT = 32768;
 
-/** The default among the sizes a model offers: 128K, or the largest size under it. */
+/** The default among the sizes a model offers: 256K, or the largest size under it. */
 export function defaultContext(choices: readonly number[] | null | undefined): number {
   const sizes = (choices ?? []).filter(n => Number.isFinite(n) && n > 0);
   const under = sizes.filter(n => n <= DEFAULT_CONTEXT);

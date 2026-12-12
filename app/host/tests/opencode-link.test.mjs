@@ -18,9 +18,14 @@ test('opencode link: provider shape and merge preserve existing config', () => {
   const merged = mergeStrataProvider(existing, provider);
   assert.equal(merged.model, 'numes/x');
   assert.ok(merged.provider.lamq);
-  assert.ok(merged.provider.strata);
+  assert.ok(merged.provider.strats);
+  assert.equal(merged.provider.strata, undefined);
+  const migrated = mergeStrataProvider({ provider: { strata: { npm: 'old' } } }, provider);
+  assert.ok(migrated.provider.strats, 'linking migrates a legacy strata provider');
+  assert.equal(migrated.provider.strata, undefined);
   const removed = removeStrataProvider(merged);
   assert.ok(removed.provider.lamq);
+  assert.equal(removed.provider.strats, undefined);
   assert.equal(removed.provider.strata, undefined);
 });
 
@@ -34,7 +39,7 @@ test('opencode link: round-trip on a temp config writes a backup and refuses inv
     assert.ok(linked.backup && existsSync(linked.backup));
     const onDisk = JSON.parse(readFileSync(path, 'utf8'));
     assert.equal(onDisk.model, 'lamq/x');
-    assert.deepEqual(Object.keys(onDisk.provider), ['lamq', 'strata']);
+    assert.deepEqual(Object.keys(onDisk.provider), ['lamq', 'strats']);
     assert.deepEqual(opencodeStatus(path), { configPath: path, linked: true, models: ['q2_0'] });
 
     const unlinked = unlinkOpenCode(path);

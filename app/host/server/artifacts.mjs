@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, stat, writeFile, readdir as readdirP, rm as rmP } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { externalEnvironment } from './external-env.mjs';
 const run=(command,args)=>promisify(execFile)(command,args,{env:externalEnvironment()});   // xdg-open and the apps it starts: the environment the AppImage was started from
@@ -44,19 +44,19 @@ export async function openArtifact(body,{examplesDir,previewsDir,platform=proces
 }
 
 /** Delete temporary preview folders in `previewsDir` older than `maxAgeMs` (default 24h). */
-export function sweepPreviews(previewsDir, maxAgeMs = 24 * 3600_000, { now = Date.now } = {}) {
-  if (!previewsDir || !existsSync(previewsDir)) return 0;
+export async function sweepPreviews(previewsDir, maxAgeMs = 24 * 3600_000, { now = Date.now } = {}) {
+  if (!previewsDir) return 0;
   const cutoff = now() - maxAgeMs;
   let removed = 0;
   let entries;
-  try { entries = readdirSync(previewsDir, { withFileTypes: true }); } catch { return 0; }
+  try { entries = await readdirP(previewsDir, { withFileTypes: true }); } catch { return 0; }
   for (const entry of entries) {
     if (!entry.name.startsWith('preview-')) continue;
     const full = join(previewsDir, entry.name);
     try {
-      const st = statSync(full);
+      const st = await stat(full);
       if (st.mtimeMs <= cutoff) {
-        rmSync(full, { recursive: true, force: true });
+        await rmP(full, { recursive: true, force: true });
         removed++;
       }
     } catch { /* ignore race */ }
@@ -65,18 +65,18 @@ export function sweepPreviews(previewsDir, maxAgeMs = 24 * 3600_000, { now = Dat
 }
 
 /** Delete abandoned incoming engine upload files in `incomingDir` older than `maxAgeMs` (default 6h). */
-export function sweepIncomingEngines(incomingDir, maxAgeMs = 6 * 3600_000, { now = Date.now } = {}) {
-  if (!incomingDir || !existsSync(incomingDir)) return 0;
+export async function sweepIncomingEngines(incomingDir, maxAgeMs = 6 * 3600_000, { now = Date.now } = {}) {
+  if (!incomingDir) return 0;
   const cutoff = now() - maxAgeMs;
   let removed = 0;
   let entries;
-  try { entries = readdirSync(incomingDir, { withFileTypes: true }); } catch { return 0; }
+  try { entries = await readdirP(incomingDir, { withFileTypes: true }); } catch { return 0; }
   for (const entry of entries) {
     const full = join(incomingDir, entry.name);
     try {
-      const st = statSync(full);
+      const st = await stat(full);
       if (st.mtimeMs <= cutoff) {
-        rmSync(full, { recursive: true, force: true });
+        await rmP(full, { recursive: true, force: true });
         removed++;
       }
     } catch { /* ignore race */ }

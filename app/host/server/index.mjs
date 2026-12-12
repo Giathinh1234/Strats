@@ -46,6 +46,7 @@ import { buildTitleMessages, cleanGeneratedTitle } from './chat-title.mjs';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { statfsSync, cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readdir as readdirP, stat as statP, readFile as readFileP } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { spawn } from 'node:child_process';
 import { execFile } from 'node:child_process';
@@ -434,7 +435,7 @@ const AGENT_SKILLS = join(store.DATA_DIR, 'agent', 'skills-live');
  *  skill, which the page receives. */
 const skillFolders = new Map();
 
-function skills() {
+async function skills() {
   const bundled = [
     {
       id: 'commit-messages',
@@ -512,13 +513,14 @@ for the choice being made.`,
   const extra = [];
   skillFolders.clear();
   for (const [dir, source, prefix] of [[CREATED_SKILLS, 'created', 'my-'], [join(WORKSPACE, 'skills'), 'workspace', 'ws-']]) {
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
-    for (const name of readdirSync(dir)) {
+    let names;
+    try { if (!(await statP(dir)).isDirectory()) continue; names = await readdirP(dir); } catch { continue; }
+    for (const name of names) {
       const full = join(dir, name);
-      try { if (!statSync(full).isDirectory()) continue; } catch { continue; }
+      try { if (!(await statP(full)).isDirectory()) continue; } catch { continue; }
       let text = '', sizeKb = 1;
       const md = join(full, 'SKILL.md');
-      try { text = readFileSync(md, 'utf8'); sizeKb = Math.max(0.1, statSync(md).size / 1024); } catch { /* a folder with no SKILL.md is listed but has nothing to show */ }
+      try { text = await readFileP(md, 'utf8'); sizeKb = Math.max(0.1, (await statP(md)).size / 1024); } catch { /* a folder with no SKILL.md is listed but has nothing to show */ }
       const parsed = parseSkillFile(text);
       skillFolders.set(`${prefix}${name}`, full);
       extra.push({
@@ -537,7 +539,7 @@ for the choice being made.`,
   return [...bundled.filter(s => !removed.has(s.id)), ...extra].map(s => ({ ...s, ...store.get().skillEdits?.[s.id] }));
 }
 
-let skillState = skills().map((s) => ({
+let skillState = (await skills()).map((s) => ({
   ...s,
   // `enabled` is the standing answer; `onlyIn` narrows it to one workspace.
   // A skill written for one project is noise in another, and a plain on/off
@@ -596,26 +598,28 @@ Say when you do not know. Never claim to have done something you have not done.`
  * Scanned from the workspace so the demo proposes something that exists — it
  * used to name `README.md` unconditionally, including on machines with none.
  */
-function readableCandidates(root = WORKSPACE, depth = 3) {
+async function readableCandidates(root = WORKSPACE, depth = 3) {
   const out = [];
-  const walk = (dir, at) => {
+  const deadline = Date.now() + 2500;
+  const raceDeadline = p => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('scan timed out')), Math.max(1, deadline - Date.now())))]);
+  const walk = async (dir, at) => {
     if (at > depth || out.length > 60) return;
     let entries;
     try {
-      entries = readdirSync(dir, { withFileTypes: true });
+      entries = await raceDeadline(readdirP(dir, { withFileTypes: true }));
     } catch {
       return;
     }
     for (const e of entries) {
-      if (out.length > 60) return;
+      if (out.length > 60 || Date.now() > deadline) return;
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const full = join(dir, e.name);
       const rel = full.slice(root.length + 1);
-      if (e.isDirectory()) walk(full, at + 1);
+      if (e.isDirectory()) await walk(full, at + 1);
       else if (/\.(md|txt|json|ts|tsx|mjs|js|css)$/.test(e.name)) out.push(rel);
     }
   };
-  walk(root, 0);
+  await walk(root, 0);
   return out;
 }
 
@@ -648,13 +652,13 @@ const nativeDrops = createNativeDrops();
 const uploads = createUploads({ dir: join(store.DATA_DIR, 'uploads'), folderOf: chatId => chatRoot(chatId), attachments: chatAttachments });
 const PREVIEWS_DIR = join(store.HOME, 'previews');
 const INCOMING_ENGINE_DIR = join(store.DATA_DIR, 'incoming-engine');
-function runHousekeeping() {
-  try { uploads.sweep(); } catch { /* best effort */ }
-  try { sweepPreviews(PREVIEWS_DIR); } catch { /* best effort */ }
-  try { sweepIncomingEngines(INCOMING_ENGINE_DIR); } catch { /* best effort */ }
+async function runHousekeeping() {
+  try { await uploads.sweep(); } catch { /* best effort */ }
+  try { await sweepPreviews(PREVIEWS_DIR); } catch { /* best effort */ }
+  try { await sweepIncomingEngines(INCOMING_ENGINE_DIR); } catch { /* best effort */ }
 }
-runHousekeeping();
-const housekeepingTimer = setInterval(runHousekeeping, 6 * 3600_000);
+void runHousekeeping().catch(() => {});
+const housekeepingTimer = setInterval(() => { void runHousekeeping().catch(() => {}); }, 6 * 3600_000);
 housekeepingTimer.unref?.();
 const chatFolders = createChatFolders({ file: join(store.DATA_DIR, 'chat-folders.json') });
 /* The person's own rules for every answer (#5084): the AGENTS.md the Harness reads in agent mode, added to the plain chat paths' prompt too. */
@@ -673,35 +677,38 @@ function saveWorkspaces() {
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.npm-cache', '.strata', '.shots', 'dist', '.vite', '__pycache__', '.cache']);
 
-function workspaceListing(root = WORKSPACE) {
+async function workspaceListing(root = WORKSPACE) {
   const entries = [];
-  const walk = (dir, prefix = '', depth = 0) => {
+  const deadline = Date.now() + 2500;
+  const raceDeadline = p => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('scan timed out')), Math.max(1, deadline - Date.now())))]);
+  const walk = async (dir, prefix = '', depth = 0) => {
     if (depth > 2) return;
     let names = [];
     try {
-      names = readdirSync(dir);
+      names = await raceDeadline(readdirP(dir));
     } catch {
       return;
     }
     for (const name of names.slice(0, 60)) {
+      if (Date.now() > deadline) return;
       if (SKIP_DIRS.has(name) || name.startsWith('.DS')) continue;
       const full = join(dir, name);
       let st;
       try {
-        st = statSync(full);
+        st = await raceDeadline(statP(full));
       } catch {
         continue;
       }
       const rel = prefix ? `${prefix}/${name}` : name;
       if (st.isDirectory()) {
         entries.push({ path: rel, kind: 'dir' });
-        walk(full, rel, depth + 1);
+        await walk(full, rel, depth + 1);
       } else {
         entries.push({ path: rel, kind: 'file', sizeKb: st.size / 1024, updatedAt: st.mtime.toISOString() });
       }
     }
   };
-  walk(root);
+  await walk(root);
   entries.sort((a, b) =>
     a.kind === b.kind ? a.path.localeCompare(b.path) : a.kind === 'dir' ? -1 : 1,
   );
@@ -887,7 +894,7 @@ async function runTurn({ message, history = [], onFrame, signal, client, workspa
           history: historyWithSkills(skillState, history, workspaceId),
           systemPrompt,
           modelLabel: v.label,
-          candidates: readableCandidates(),
+          candidates: await readableCandidates(),
           onFrame: (frame) => {
             if(frame.type==='stats'||frame.type==='done')modelMonitor.progressOutput(frame.tokensOut);
             // Time to first *token*. A `tool` frame is a proposal, not generated
@@ -1071,16 +1078,16 @@ function createTuning({ repoRoot, python, pythonArgs = [], env = process.env } =
       return r.ok ? { ok: true, plan: r.envelope.plan } : { ok: false, code: r.code, error: r.error };
     },
     /** Recorded jobs, newest state only: the durable record is the authority. */
-    jobs() {
+    async jobs() {
       const root = stateDir();
-      if (!existsSync(root)) return [];
+      let rootEntries;
+      try { rootEntries = await readdirP(root, { withFileTypes: true }); } catch { return []; }
       const out = [];
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
+      for (const entry of rootEntries) {
         if (!entry.isDirectory()) continue;
         const file = join(root, entry.name, 'job.json');
-        if (!existsSync(file)) continue;
         try {
-          const data = JSON.parse(readFileSync(file, 'utf8'));
+          const data = JSON.parse(await readFileP(file, 'utf8'));
           out.push({
             id: data.id, state: data.state,
             backend: data.plan?.backend ?? null, objective: data.plan?.objective ?? null,
@@ -1400,7 +1407,7 @@ async function api(req, res, path, method, url) {
     }
   }
   if(path.startsWith('/api/native')){try{
-  if(path==='/api/native'&&method==='GET')return json(res,200,await native.refresh(url.searchParams.get('refresh')==='1'));
+  if(path==='/api/native'&&method==='GET'){const force=url.searchParams.get('refresh')==='1';const pending=native.refresh(force);pending.catch(()=>{});const raced=await Promise.race([pending,new Promise(r=>setTimeout(()=>r(null),force?25000:2500))]);return json(res,200,raced??native.state());}
   if(path==='/api/native'&&method==='PATCH')return json(res,200,await native.configure(await readBody(req)));
   if(path==='/api/native/ram-reserve'&&method==='GET')return json(res,200,native.ramReserve());
   if(path==='/api/native/ram-reserve'&&method==='POST')return json(res,200,native.saveRamReserve((await readBody(req))?.gib));
@@ -1433,8 +1440,8 @@ async function api(req, res, path, method, url) {
    const lines=[`Strata diagnostics ${new Date().toISOString()}`,`Version ${native.state().version??'unknown'}`,'','== Engine messages =='];
    for(const l of native.logs())lines.push(`${l.at} ${l.instanceId}: ${l.line}`);
    lines.push('','== Operations ==');for(const j of native.state().jobs)lines.push(`${j.startedAt} ${j.kind} ${j.state}${j.error?`: ${j.error}`:''}${j.details?`${NL}  ${j.details}`:''}`);
-   try{const logs=join(dirname(componentsDirectory()),'logs');const names=readdirSync(logs).filter(n=>/^desktop-.*\.log$/.test(n)).sort();const crash=names.filter(n=>n.startsWith('desktop-crash-')).slice(-3).reverse();const runs=names.filter(n=>!n.startsWith('desktop-crash-')).slice(-2).reverse();lines.push('',`== Desktop shell: window crash logs (${crash.length} newest) ==`);for(const n of crash)lines.push('',`-- ${n}`,readFileSync(join(logs,n),'utf8'));lines.push('',`== Desktop shell: last lines of the newest ${runs.length} run logs ==`);for(const n of runs)lines.push('',`-- ${n}`,...readFileSync(join(logs,n),'utf8').split(NL).slice(-300));}catch{/* no desktop logs (not the Linux app, or no crash) */}
-   try{const runtime=process.env.STRATA_RUNTIME_DIR??join(dirname(componentsDirectory()),'runtime');for(const name of readdirSync(runtime).filter(n=>n.endsWith('.server.log'))){lines.push('',`== ${name} (last lines) ==`,...readFileSync(join(runtime,name),'utf8').split(NL).slice(-200));}}catch{/* no server logs yet */}
+   try{const logs=join(dirname(componentsDirectory()),'logs');const names=(await readdirP(logs)).filter(n=>/^desktop-.*\.log$/.test(n)).sort();const crash=names.filter(n=>n.startsWith('desktop-crash-')).slice(-3).reverse();const runs=names.filter(n=>!n.startsWith('desktop-crash-')).slice(-2).reverse();lines.push('',`== Desktop shell: window crash logs (${crash.length} newest) ==`);for(const n of crash)lines.push('',`-- ${n}`,(await readFileP(join(logs,n),'utf8')));lines.push('',`== Desktop shell: last lines of the newest ${runs.length} run logs ==`);for(const n of runs)lines.push('',`-- ${n}`,...(await readFileP(join(logs,n),'utf8')).split(NL).slice(-300));}catch{/* no desktop logs (not the Linux app, or no crash) */}
+   try{const runtime=process.env.STRATA_RUNTIME_DIR??join(dirname(componentsDirectory()),'runtime');for(const name of (await readdirP(runtime)).filter(n=>n.endsWith('.server.log'))){lines.push('',`== ${name} (last lines) ==`,...(await readFileP(join(runtime,name),'utf8')).split(NL).slice(-200));}}catch{/* no server logs yet */}
    const folder=join(process.env.USERPROFILE??process.env.HOME??homedir(),'Downloads');mkdirSync(folder,{recursive:true});
    const file=join(folder,`strata-diagnostics-${new Date().toISOString().replace(/[:.]/g,'-').slice(0,19)}.txt`);writeFileSync(file,lines.join(NL),'utf8');
    return json(res,200,{path:file});}
@@ -1537,7 +1544,7 @@ async function api(req, res, path, method, url) {
     });
   }
   if (path === '/api/tune/jobs' && method === 'GET') {
-    return json(res, 200, { jobs: tuning.jobs(), stateDir: tuning.stateDir() });
+    return json(res, 200, { jobs: await tuning.jobs(), stateDir: tuning.stateDir() });
   }
   if (path === '/api/tune/job' && method === 'GET') {
     const job = tuning.job(url.searchParams.get('id'));
@@ -1924,7 +1931,7 @@ async function api(req, res, path, method, url) {
   // --- models -------------------------------------------------------------
   if (path === '/api/local-models/browse' && method === 'GET') {
     const shortcuts = [{name:'Model directory',path:store.MODELS_DIR},{name:'Home',path:process.env.USERPROFILE??process.env.HOME}].filter(s=>s.path);
-    try { return json(res, 200, { ...browseLocalModels(url.searchParams.get('directory') ?? store.MODELS_DIR), shortcuts }); }
+    try { return json(res, 200, { ...(await browseLocalModels(url.searchParams.get('directory') ?? store.MODELS_DIR)), shortcuts }); }
     catch (err) { return error(res, 400, err.message); }
   }
   if (path === '/api/local-models/inspect' && method === 'POST') {
@@ -2111,7 +2118,7 @@ async function api(req, res, path, method, url) {
        are carried across, since they belong to the skill's identity rather than
        to the scan. */
     const known = new Map(skillState.map((s) => [s.id, s]));
-    skillState = skills().map((s) => {
+    skillState = (await skills()).map((s) => {
       const before = known.get(s.id);
       return before
         ? { ...s, enabled: before.enabled, onlyIn: before.onlyIn ?? null, useCount: before.useCount, lastUsedAt: before.lastUsedAt }
@@ -2142,7 +2149,7 @@ async function api(req, res, path, method, url) {
         });
       }
       const before = new Map(skillState.map(s => [s.id, s]));
-      skillState = skills().map(s => {
+      skillState = (await skills()).map(s => {
         const existing = before.get(s.id);
         if (existing) return { ...s, enabled: existing.enabled, onlyIn: existing.onlyIn ?? null, useCount: existing.useCount, lastUsedAt: existing.lastUsedAt };
         return { ...s, enabled: s.id === newId ? !off : s.enabled, onlyIn: s.id === newId ? onlyIn : null, useCount: 0, lastUsedAt: null };
@@ -2209,7 +2216,7 @@ async function api(req, res, path, method, url) {
     const found = root ? workspaces.find((w) => w.id === root) : null;
     // A stale id from a saved session falls back to the primary root rather than
     // erroring, so a removed folder cannot break the app.
-    return json(res, 200, workspaceListing(found?.path ?? WORKSPACE));
+    return json(res, 200, await workspaceListing(found?.path ?? WORKSPACE));
   }
 
   // --- workspaces ---------------------------------------------------------
@@ -3111,9 +3118,9 @@ async function staticFile(req, res, path) {
   if (!existsSync(DIST)) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(
-      `<!doctype html><meta charset="utf-8"><title>Strata</title>
+      `<!doctype html><meta charset="utf-8"><title>The Strats</title>
        <body style="font:16px/1.6 -apple-system,system-ui;background:#0e1113;color:#eef1f3;padding:48px">
-       <h1 style="margin:0 0 8px">Strata host is running</h1>
+       <h1 style="margin:0 0 8px">The Strats host is running</h1>
        <p style="color:#8e979f">No built web app found at <code>${DIST}</code>.</p>
        <p>For development run <code>npm run dev</code> (Vite on :5199 proxies /api here).<br>
        For a single port run <code>npm run build:web &amp;&amp; npm run serve</code>.</p>

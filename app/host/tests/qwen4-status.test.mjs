@@ -63,7 +63,7 @@ test('qwen4 launch: serve argv is the measured run in --serve mode', () => {
     '--native', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q2k/UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf',
     '--ple-gguf', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q2k/UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf',
     '--expert-profile', '/Users/giathinh/Documents/Strata/qwen4-profile.bin',
-    '--max-context', '32768',
+    '--max-context', '262144',
     '--mmap-experts',
     '--spec', '2',
     '--prefill', 'auto',
@@ -161,7 +161,7 @@ test('qwen4 serve args: fork adds MTP spec3 + expert-cache only when enabled', (
     'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
   ];
   const forkPaths = qwen4Paths('/Users/giathinh', { engineId: 'fork', files: pickQwen4Files('/Users/giathinh', 'fork', () => true) });
-  const withMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
+  const withMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 32768 });
   assert.equal(withMtp[withMtp.indexOf('--spec') + 1], '3');
   assert.equal(withMtp[withMtp.indexOf('--mtp') + 1], forkPaths.mtpDir);
   assert.equal(withMtp[withMtp.indexOf('--expert-cache') + 1], '64');
@@ -218,12 +218,12 @@ test('qwen4 variant: fork command carries the variant env, a stays clean', () =>
 });
 
 test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
-  assert.equal(pickQwen4Context(undefined), 32768);
+  assert.equal(pickQwen4Context(undefined), 262144);
   assert.equal(pickQwen4Context('65536'), 65536);
   assert.equal(pickQwen4Context(131072), 131072);
   assert.equal(pickQwen4Context(262144), 262144);
-  assert.equal(pickQwen4Context('bogus'), 32768);
-  assert.equal(pickQwen4Context(9999), 32768);
+  assert.equal(pickQwen4Context('bogus'), 262144);
+  assert.equal(pickQwen4Context(9999), 262144);
   assert.equal(qwen4SpecForContext(32768, true), 3);
   assert.equal(qwen4SpecForContext(32768, false), 2);
   assert.equal(qwen4SpecForContext(65536, true), 2);
@@ -243,9 +243,12 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(long[long.indexOf('--max-context') + 1], '65536');
   assert.equal(long[long.indexOf('--spec') + 1], '2');
   assert.equal(long[long.indexOf('--mtp') + 1], forkPaths.mtpDir);
-  const short = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
+  const short = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 32768 });
   assert.equal(short[short.indexOf('--max-context') + 1], '32768');
   assert.equal(short[short.indexOf('--spec') + 1], '3');
+  const defaulted = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
+  assert.equal(defaulted[defaulted.indexOf('--max-context') + 1], '262144', 'no context chosen: the 256k default');
+  assert.equal(defaulted[defaulted.indexOf('--spec') + 1], '2');
   const command = buildQwen4Command(forkPaths, shards, qwen4ArenaPlan('performance', 16), { mtp: true, context: 65536 });
   assert.match(command, /--max-context 65536/);
   assert.match(command, /--spec 2\b/);

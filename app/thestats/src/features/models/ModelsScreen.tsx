@@ -21,6 +21,7 @@ const contexts = [
   { value: '32768', label: '32k' },
   { value: '65536', label: '64k' },
   { value: '131072', label: '128k' },
+  { value: '262144', label: '256k' },
 ];
 
 function fitLabel(fit: ModelInfo['fit']) {
@@ -43,7 +44,7 @@ function mapModels(library: HostModels | null, native: HostNativeState | null, d
       .map((model) => ({
         id: model.model,
         name: modelDisplayName(model.model_name || model.model),
-        family: 'Strata Control',
+        family: 'The Strats Control',
         quant: model.backend ? model.backend.toUpperCase() : 'local',
         sizeGb: model.diskGb ?? 0,
         context: model.context ?? 32768,
@@ -73,7 +74,7 @@ function mapModels(library: HostModels | null, native: HostNativeState | null, d
     .map((variant) => ({
       id: variant.id,
       name: modelDisplayName(variant.name || variant.label || variant.id),
-      family: variant.family || 'Strata',
+      family: variant.family || 'The Strats',
       quant: variant.quant || '',
       sizeGb: variant.diskGb ?? 0,
       context: variant.contextMax ?? 32768,
@@ -97,11 +98,11 @@ export function ModelsScreen() {
   const [unloading, setUnloading] = useState<string | null>(null);
   const [qwen4, setQwen4] = useState<Qwen4Status | null>(null);
   const [qwen4Variant, setQwen4Variant] = useState<Qwen4Variant>('a');
-  const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(32768);
+  const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(262144);
   const [stoppingQwen4, setStoppingQwen4] = useState(false);
   const [launchingQwen4, setLaunchingQwen4] = useState(false);
   const { guard, setGuard } = useMachineGuardState();
-  const [context, setContext] = useState('32768');
+  const [context, setContext] = useState('262144');
 
   const decodeRef = useRef(telemetry.decodeTps);
   decodeRef.current = telemetry.decodeTps;
@@ -128,7 +129,7 @@ export function ModelsScreen() {
     return () => window.clearInterval(timer);
   }, [fetchModels]);
 
-  // Qwen4 runs outside Strata Control (custom q4_lite engine), so its
+  // Qwen4 runs outside Control (custom q4_lite engine), so its
   // card comes from the host's filesystem/process probe, refreshed too.
   const refreshQwen4 = useCallback(async () => {
     const s = await qwen4Status(qwen4Variant, qwen4Context);
@@ -202,7 +203,7 @@ export function ModelsScreen() {
       return;
     }
     if (!hostLive) {
-      toast('The host is offline. Start Strata to load a model.', 'warn');
+      toast('The host is offline. Start The Strats to load a model.', 'warn');
       return;
     }
     setLoading(model.id);
@@ -293,7 +294,7 @@ export function ModelsScreen() {
                 </div>
                 {qwen4.running ? <Badge tone="accent" dot>running</Badge> : <Badge tone="neutral">not running</Badge>}
               </div>
-              <p className="model-card__note">Not a Strata Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; chat with it in the tstrat terminal once launched — the GUI chat screen is not wired to it yet.</p>
+              <p className="model-card__note">Not a Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; chat with it in the tstrat terminal once launched — the GUI chat screen is not wired to it yet.</p>
               <div className="model-card__stats">
                 <div><span>Context</span><strong>{qwen4.running?.contextMax ? tok(qwen4.running.contextMax) : `${tok(qwen4Context)} run`}</strong></div>
                 <div><span>Decode</span><strong>{qwen4.running ? `${fmt(telemetry.decodeTps, 1)} tok/s` : 'not running'}</strong></div>

@@ -1,11 +1,11 @@
 import { get, send } from './client';
 
 /**
- * Qwen4-35B-A3B custom-engine status. Qwen4 is not a Strata Control family,
+ * Qwen4-35B-A3B custom-engine status. Qwen4 is not a Control family,
  * so the host reports the local pack/shards/engine directly: `present`
  * when the files are on disk, `running` when the q4_lite engine process
  * is alive, and `command` is the exact measured run command for the
- * selected launch context (32k default) the user can copy into a terminal.
+ * selected launch context (256k default) the user can copy into a terminal.
  * Long contexts (64k/128k) launch with spec 2 — measured +9% at 50k tokens.
  */
 /** Launch variants: 'a' (default, experts-copy sidecar) plus the legacy

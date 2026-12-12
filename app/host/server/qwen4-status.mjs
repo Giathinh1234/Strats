@@ -12,6 +12,8 @@
  */
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, readdirSync } from 'node:fs';
+import { readdir as readdirP } from 'node:fs/promises';
+import { resolvePython } from './python-resolver.mjs';
 import { homedir, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -125,14 +127,15 @@ export function qwen4VariantLabel(variant) {
  * at 32k the MTP drafter at spec 3 is fastest, but acceptance collapses
  * with long context (0.595/draft at 50k) — spec 2 measured 11.40 tok/s
  * vs spec 3's 10.48 there. So: 32k keeps spec 3 (or spec 2 without MTP);
- * anything longer launches spec 2. Unknown contexts fall back to 32768.
+ * anything longer launches spec 2. Unknown contexts fall back to 262144
+ * (256k is the app default now; the KV cost is the user's call).
  * Pure, for tests.
  */
 export const QWEN4_CONTEXTS = [32768, 65536, 131072, 262144];
 
 export function pickQwen4Context(choice) {
   const n = Number(choice);
-  return QWEN4_CONTEXTS.includes(n) ? n : 32768;
+  return QWEN4_CONTEXTS.includes(n) ? n : 262144;
 }
 
 export function qwen4SpecForContext(context, useMtp) {
@@ -254,6 +257,34 @@ async function psText() {
   }
 }
 
+let shardsCache = { at: 0, dir: null, names: [], inflight: null, backoffUntil: 0 };
+
+/** Shards listing, single-flight + cached: a stalled filesystem open (e.g. a
+ *  pending macOS Documents permission) must degrade this status call, never
+ *  park the host's threadpool thread after thread as the UI polls. */
+async function listQwen4Shards(dir) {
+  const now = Date.now();
+  const same = shardsCache.dir === dir;
+  if (same && shardsCache.inflight) return shardsCache.inflight;
+  if (same && now < shardsCache.backoffUntil) return shardsCache.names;
+  if (same && now - shardsCache.at < 30000) return shardsCache.names;
+  const stale = same ? shardsCache.names : [];
+  const run = (async () => {
+    try {
+      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('shards scan timed out')), 2500));
+      const names = await Promise.race([readdirP(dir), timeout]);
+      shardsCache = { at: Date.now(), dir, names, inflight: null, backoffUntil: 0 };
+      return names;
+    } catch {
+      console.warn('qwen4 · shards scan timed out or failed; serving last known list');
+      shardsCache = { at: shardsCache.at, dir, names: stale, inflight: null, backoffUntil: Date.now() + 30000 };
+      return stale;
+    }
+  })();
+  shardsCache = { at: shardsCache.at, dir, names: stale, inflight: run, backoffUntil: 0 };
+  return run;
+}
+
 export async function qwen4Status({ mode, engine, variant, context } = {}) {
   const paths = resolveQwen4Paths(engine);
   const plan = qwen4ArenaPlan(mode);
@@ -262,7 +293,7 @@ export async function qwen4Status({ mode, engine, variant, context } = {}) {
   const useMtp = qwen4MtpEnabled(paths);
   let shards = [];
   try {
-    shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort();
+    shards = (await listQwen4Shards(paths.shardsDir)).filter((n) => n.endsWith('.gguf')).sort();
   } catch { /* no shards directory: reported as absent below */ }
   const pack = existsSync(paths.packIndex);
   return {
@@ -370,7 +401,7 @@ function pickTokenizerPython() {
       if (spawnSync(p, ['-c', 'import regex'], { timeout: 15000 }).status === 0) return (tokenizerPython = p);
     } catch { /* try the next candidate */ }
   }
-  return (tokenizerPython = candidates[0] || 'python3');
+  return (tokenizerPython = candidates[0] || resolvePython({ env: process.env }).command);
 }
 
 function ensureTokenizer(ggufPath) {
@@ -421,7 +452,7 @@ export async function launchQwen4({ mode, engine, variant, context } = {}) {
   if (running) return { pid: running.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
   let shards = [];
   try {
-    shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort();
+    shards = (await listQwen4Shards(paths.shardsDir)).filter((n) => n.endsWith('.gguf')).sort();
   } catch { /* reported by the blocker below */ }
   const blocker = qwen4LaunchBlocker(paths, shards, {
     pack: existsSync(paths.packIndex),
@@ -493,7 +524,7 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
 
   const paths = resolveQwen4Paths();
   let shards = [];
-  try { shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort(); } catch { /* handled below */ }
+  try { shards = (await listQwen4Shards(paths.shardsDir)).filter((n) => n.endsWith('.gguf')).sort(); } catch { /* handled below */ }
   const { shard1 } = pickShards(shards);
   if (!shard1) throw new Error('Qwen4 GGUF shard 1 (tokenizer) is missing.');
 

@@ -246,10 +246,10 @@ export function StatsScreen() {
 
       <p className="fine screen__fine">
         {live
-          ? 'Live numbers from the Strata host and the thermal helper.'
+          ? 'Live numbers from The Strats host and the thermal helper.'
           : telemetry.source === 'offline'
-            ? 'The Strata host is offline and demo data is turned off in Settings. Start the host, or turn demo data back on.'
-            : 'Demo stream. Start the Strata host to replace it with live numbers.'} Thermal pressure is read every two seconds; the die sensor is one-shot and only after permission.
+            ? 'The Strats host is offline and demo data is turned off in Settings. Start the host, or turn demo data back on.'
+            : 'Demo stream. Start The Strats host to replace it with live numbers.'} Thermal pressure is read every two seconds; the die sensor is one-shot and only after permission.
       </p>
     </div>
   );

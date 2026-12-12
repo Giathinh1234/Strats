@@ -306,7 +306,7 @@ test('sweepPreviews, sweepIncomingEngines, cloneOrCopyFile, archiveSkillFolder b
     const oldDate = new Date(Date.now() - 30 * 3600_000);
     utimesSync(oldPreview, oldDate, oldDate);
 
-    assert.equal(sweepPreviews(previewsDir, 24 * 3600_000), 1);
+    assert.equal(await sweepPreviews(previewsDir, 24 * 3600_000), 1);
     assert.equal(existsSync(oldPreview), false);
     assert.equal(existsSync(freshPreview), true);
 
@@ -315,7 +315,7 @@ test('sweepPreviews, sweepIncomingEngines, cloneOrCopyFile, archiveSkillFolder b
     const stalePkg = join(incomingDir, 'engine.tar.gz');
     writeFileSync(stalePkg, 'partial');
     utimesSync(stalePkg, oldDate, oldDate);
-    assert.equal(sweepIncomingEngines(incomingDir, 6 * 3600_000), 1);
+    assert.equal(await sweepIncomingEngines(incomingDir, 6 * 3600_000), 1);
     assert.equal(existsSync(stalePkg), false);
 
     // 2. cloneOrCopyFile on darwin uses COPYFILE_FICLONE and falls back on ENOTSUP/EXDEV

@@ -45,7 +45,7 @@ async function postNdjson(path: string, body: unknown, onFrame: (frame: ChatFram
   }
 }
 
-/** POST `/api/chat/stream` (native Strata Control models) and consume its NDJSON frames. */
+/** POST `/api/chat/stream` (native Control models) and consume its NDJSON frames. */
 export async function streamChat(request: ChatRequest, onFrame: (frame: ChatFrame) => void, signal?: AbortSignal): Promise<void> {
   return postNdjson('/api/chat/stream', {
     ...request,

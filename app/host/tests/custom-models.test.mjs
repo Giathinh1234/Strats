@@ -54,10 +54,10 @@ test('the name of a .strata model is one printable line: no path pieces, at most
   assert.equal(cleanLabel('../../etc/passwd'), '.. .. etc passwd');
 });
 
-test('folder browsing lists .strata and .gguf files and still hides other files', t => {
+test('folder browsing lists .strata and .gguf files and still hides other files', async t => {
   const root = fixture(t);
   strataFixture(join(root, 'model.strata')); ggufFixture(join(root, 'other.gguf')); writeFileSync(join(root, 'notes.txt'), 'keep'); mkdirSync(join(root, 'sub'));
-  const listing = browseLocalModels(root);
+  const listing = await browseLocalModels(root);
   assert.deepEqual(listing.entries.map(e => e.name), ['sub', 'model.strata', 'other.gguf']);
   assert.equal(listing.entries.find(e => e.name === 'model.strata').kind, 'model');
 });

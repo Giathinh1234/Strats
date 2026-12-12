@@ -1,5 +1,5 @@
 /**
- * Link The Strats' local models into OpenCode as a `strata` provider.
+ * Link The Strats' local models into OpenCode as a `strats` provider.
  *
  * OpenCode providers are declared in ~/.config/opencode/opencode.json
  * ({provider: {id: {npm, name, options:{baseURL}, models}}}). This module
@@ -24,7 +24,7 @@ export function buildStrataProvider(models, baseURL) {
   return {
     npm: '@ai-sdk/openai-compatible',
     name: 'The Strats (local)',
-    options: { baseURL, apiKey: 'strata-local' },
+    options: { baseURL, apiKey: 'strats-local' },
     models: modelMap,
   };
 }
@@ -32,7 +32,8 @@ export function buildStrataProvider(models, baseURL) {
 export function mergeStrataProvider(config, provider) {
   const next = { ...(config || {}) };
   next.$schema = next.$schema || 'https://opencode.ai/config.json';
-  next.provider = { ...(next.provider || {}), strata: provider };
+  next.provider = { ...(next.provider || {}), strats: provider };
+  delete next.provider.strata; /* migrate the pre-rename provider id */
   return next;
 }
 
@@ -40,7 +41,8 @@ export function removeStrataProvider(config) {
   const next = { ...(config || {}) };
   if (next.provider) {
     next.provider = { ...next.provider };
-    delete next.provider.strata;
+    delete next.provider.strats;
+    delete next.provider.strata; /* also clear a pre-rename leftover */
   }
   return next;
 }
@@ -74,7 +76,7 @@ export function opencodeStatus(path = opencodeConfigPath()) {
   let models = [];
   try {
     const config = readConfig(path);
-    models = Object.keys(config.provider?.strata?.models ?? {});
+    models = Object.keys(config.provider?.strats?.models ?? config.provider?.strata?.models ?? {});
   } catch { /* invalid config: reported as not linked, link will refuse with the reason */ }
   return { configPath: path, linked: models.length > 0, models };
 }
@@ -89,7 +91,7 @@ export function linkOpenCode(models, baseURL, path = opencodeConfigPath()) {
 
 export function unlinkOpenCode(path = opencodeConfigPath()) {
   const config = readConfig(path);
-  const had = Boolean(config.provider?.strata);
+  const had = Boolean(config.provider?.strats || config.provider?.strata);
   const backup = writeConfig(path, removeStrataProvider(config));
   return { configPath: path, removed: had, backup };
 }

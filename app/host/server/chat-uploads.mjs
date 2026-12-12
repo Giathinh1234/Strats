@@ -9,6 +9,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readdir as readdirP, stat as statP, unlink as unlinkP } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 
 export const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
@@ -116,9 +117,9 @@ export function createUploads({ dir, folderOf, attachments }) {
       });
     },
     /** Remove uploads older than a day (the folder never grows without end). */
-    sweep(maxAgeMs = 24 * 3600_000) {
+    async sweep(maxAgeMs = 24 * 3600_000) {
       let removed = 0;
-      for (const f of readdirSync(dir)) { const p = join(dir, f); try { if (Date.now() - statSync(p).mtimeMs > maxAgeMs) { unlinkSync(p); removed += 1; } } catch { /* gone already */ } }
+      for (const f of await readdirP(dir)) { const p = join(dir, f); try { if (Date.now() - (await statP(p)).mtimeMs > maxAgeMs) { await unlinkP(p); removed += 1; } } catch { /* gone already */ } }
       return removed;
     },
   };

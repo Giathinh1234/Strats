@@ -36,9 +36,9 @@ test('choosing any shard finds the first, validates every shard and catches miss
  rmSync(first);assert.throws(()=>inspectLocalModel(second),/first shard/);
 });
 
-test('folder browsing shows only folders/GGUFs; reference persistence, deduplication and removal preserve original weights',t=>{
+test('folder browsing shows only folders/GGUFs; reference persistence, deduplication and removal preserve original weights',async t=>{
  const root=fixture(t),file=join(root,'Orca.gguf');mkdirSync(join(root,'subfolder'));writeFileSync(join(root,'private.txt'),'keep');writeFileSync(join(root,'.hidden.gguf'),'ignore');const bytes=ggufFixture(file);
- const listing=browseLocalModels(root);assert.deepEqual(listing.entries.map(e=>e.name),['subfolder','Orca.gguf']);
+ const listing=await browseLocalModels(root);assert.deepEqual(listing.entries.map(e=>e.name),['subfolder','Orca.gguf']);
  const service=createLocalModels(join(root,'data')),preview=inspectLocalModel(file);service.add(preview);service.add(preview);assert.equal(service.list().length,1);assert.equal(service.ready(service.list()[0]),true);
  const restarted=createLocalModels(join(root,'data'));assert.equal(restarted.list()[0].id,preview.variant.id);
  renameSync(file,join(root,'moved.gguf'));assert.equal(restarted.ready(restarted.list()[0]),false);renameSync(join(root,'moved.gguf'),file);
