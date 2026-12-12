@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4Paths, stopQwen4Process } from '../server/qwen4-status.mjs';
+import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Engine, pickQwen4Files, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, stopQwen4Process } from '../server/qwen4-status.mjs';
 
 test('qwen4 status: process parser finds only the custom engine', () => {
   const ps = [
@@ -12,6 +12,9 @@ test('qwen4 status: process parser finds only the custom engine', () => {
   assert.equal(parseQwen4Process('  101 node server/index.mjs\n'), null);
   assert.equal(parseQwen4Process(''), null);
   assert.equal(parseQwen4Process(null), null);
+  // Fork binary lives in build-metal-q4lite — must match too.
+  const forkPs = '  404 /Users/giathinh/strata-mac-engine/engine-fork/build-metal-q4lite/strata --pack /Users/giathinh/Documents/Strata/packs/qwen4-q4k --max-context 32768';
+  assert.deepEqual(parseQwen4Process(forkPs), { pid: 404, contextMax: 32768 });
 });
 
 test('qwen4 status: command names the pack, both shards and the profile', () => {
@@ -112,4 +115,65 @@ test('qwen4 collector: T lines accumulate ids, DONE resolves, ERR rejects', asyn
   const bad = createQwen4Collector();
   bad.push('ERR boom');
   await assert.rejects(bad.promise, /ERR boom/);
+});
+
+test('qwen4 engine pick: auto follows fork existence, explicit choice wins', () => {
+  const saved = { ...process.env };
+  delete process.env.STRATA_QWEN4_ENGINE;
+  delete process.env.STRATS_QWEN4_ENGINE;
+  try {
+    const yes = () => true;
+    const no = () => false;
+    assert.equal(pickQwen4Engine('/h', undefined, yes).id, 'fork');
+    assert.equal(pickQwen4Engine('/h', undefined, no).id, 'legacy');
+    assert.equal(pickQwen4Engine('/h', 'legacy', yes).id, 'legacy');
+    assert.equal(pickQwen4Engine('/h', 'fork', no).id, 'fork');
+    assert.equal(pickQwen4Engine('/h', 'bogus', yes).id, 'fork');
+    assert.match(pickQwen4Engine('/h', 'fork', no).engine, /engine-fork\/build-metal-q4lite\/strata$/);
+    assert.match(pickQwen4Engine('/h', 'legacy', yes).engine, /strata\/engine\/build-q4lite\/strata$/);
+    // Explicit env path always wins under auto.
+    process.env.STRATA_QWEN4_ENGINE = '/x/engine-fork/build-metal-q4lite/strata';
+    assert.equal(pickQwen4Engine('/h', undefined, no).id, 'fork');
+    process.env.STRATA_QWEN4_ENGINE = '/x/engine/build-q4lite/strata';
+    assert.equal(pickQwen4Engine('/h', undefined, yes).id, 'legacy');
+  } finally {
+    delete process.env.STRATA_QWEN4_ENGINE;
+    delete process.env.STRATS_QWEN4_ENGINE;
+    Object.assign(process.env, saved);
+  }
+});
+
+test('qwen4 files pick: fork prefers q4k, legacy prefers q2k, falls back', () => {
+  const hasQ4k = (p) => p.includes('qwen4-q4k');
+  const hasQ2k = (p) => p.includes('qwen4-q2k');
+  const hasNone = () => false;
+  assert.equal(pickQwen4Files('/h', 'fork', hasQ4k).quant, 'q4k');
+  assert.equal(pickQwen4Files('/h', 'legacy', hasQ2k).quant, 'q2k');
+  assert.equal(pickQwen4Files('/h', 'fork', hasQ2k).quant, 'q2k');
+  assert.equal(pickQwen4Files('/h', 'legacy', hasQ4k).quant, 'q4k');
+  assert.equal(pickQwen4Files('/h', 'fork', hasNone).quant, 'q4k');
+  assert.equal(pickQwen4Files('/h', 'legacy', hasNone).quant, 'q2k');
+});
+
+test('qwen4 serve args: fork adds MTP spec3 + expert-cache only when enabled', () => {
+  const shards = [
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
+  ];
+  const forkPaths = qwen4Paths('/Users/giathinh', { engineId: 'fork', files: pickQwen4Files('/Users/giathinh', 'fork', () => true) });
+  const withMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
+  assert.equal(withMtp[withMtp.indexOf('--spec') + 1], '3');
+  assert.equal(withMtp[withMtp.indexOf('--mtp') + 1], forkPaths.mtpDir);
+  assert.equal(withMtp[withMtp.indexOf('--expert-cache') + 1], '64');
+  const noMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: false });
+  assert.equal(noMtp[noMtp.indexOf('--spec') + 1], '2');
+  assert.equal(noMtp.includes('--mtp'), false);
+  // Legacy never gets MTP, even when asked.
+  const legacyPaths = qwen4Paths('/Users/giathinh');
+  const legacyArgs = buildQwen4ServeArgs(legacyPaths, shards, { mtp: true });
+  assert.equal(legacyArgs[legacyArgs.indexOf('--spec') + 1], '2');
+  assert.equal(legacyArgs.includes('--mtp'), false);
+  assert.equal(qwen4MtpEnabled(forkPaths, true), true);
+  assert.equal(qwen4MtpEnabled(legacyPaths, true), false);
+  assert.equal(qwen4MtpEnabled(forkPaths, false), false);
 });

@@ -19,21 +19,83 @@ import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
 
-export function qwen4Paths(home = homedir()) {
+/**
+ * Engine profiles. Two q4_lite binaries exist on this machine:
+ *  - fork:   ~/strata-mac-engine/engine-fork/build-metal-q4lite/strata —
+ *            host-dense/head skip gates + MTP drafter support; measured
+ *            47.6 tok/s @256 on predictable text, 20.2 on varied text.
+ *  - legacy: ~/strata/engine/build-q4lite/strata — this session's engine
+ *            (spec 2, no MTP); kept selectable as the fallback.
+ * Default ("auto"): fork when its binary exists, else legacy. An explicit
+ * STRATA_QWEN4_ENGINE path always wins (id follows the path). Unknown
+ * choices fall back to auto. Pure apart from the injectable exists check.
+ */
+export function pickQwen4Engine(home = homedir(), choice, exists = existsSync) {
+  const legacyDefault = join(home, 'strata', 'engine', 'build-q4lite', 'strata');
+  const forkDefault = join(home, 'strata-mac-engine', 'engine-fork', 'build-metal-q4lite', 'strata');
+  const envPath = process.env.STRATA_QWEN4_ENGINE || '';
+  const c = String(choice || process.env.STRATS_QWEN4_ENGINE || 'auto').toLowerCase();
+  if (c === 'legacy') return { id: 'legacy', engine: envPath || legacyDefault };
+  if (c === 'fork') return { id: 'fork', engine: forkDefault };
+  if (envPath) return { id: envPath.includes('engine-fork') ? 'fork' : 'legacy', engine: envPath };
+  return exists(forkDefault) ? { id: 'fork', engine: forkDefault } : { id: 'legacy', engine: legacyDefault };
+}
+
+/** Quant file sets. The fork preset was measured on Q4_K; legacy on Q2_K.
+ *  Each engine prefers its own set and falls back to the other when the
+ *  preferred pack/shards are absent. Pure apart from injectable exists. */
+export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = existsSync) {
   const docs = join(home, 'Documents', 'Strata');
-  return {
-    pack: join(docs, 'packs', 'qwen4-q2k'),
-    packIndex: join(docs, 'packs', 'qwen4-q2k', 'index.txt'),
-    shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL'),
-    profile: join(docs, 'qwen4-profile.bin'),
-    engine: process.env.STRATA_QWEN4_ENGINE || join(home, 'strata', 'engine', 'build-q4lite', 'strata'),
+  const sets = {
+    q2k: { pack: join(docs, 'packs', 'qwen4-q2k'), shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL') },
+    q4k: { pack: join(docs, 'packs', 'qwen4-q4k'), shardsDir: join(docs, 'qwen4-35b-a3b-q4k', 'UD-Q4_K_XL') },
   };
+  const order = engineId === 'fork' ? ['q4k', 'q2k'] : ['q2k', 'q4k'];
+  for (const quant of order) {
+    const s = sets[quant];
+    if (exists(join(s.pack, 'index.txt'))) return { quant, ...s };
+  }
+  const [first] = order;
+  return { quant: first, ...sets[first] };
+}
+
+export function qwen4Paths(home = homedir(), { engineId = 'legacy', engine, files } = {}) {
+  const docs = join(home, 'Documents', 'Strata');
+  const chosen = files || pickQwen4Files(home, engineId);
+  return {
+    pack: chosen.pack,
+    packIndex: join(chosen.pack, 'index.txt'),
+    shardsDir: chosen.shardsDir,
+    quant: chosen.quant,
+    profile: join(docs, 'qwen4-profile.bin'),
+    engine: engine || process.env.STRATA_QWEN4_ENGINE || join(home, 'strata', 'engine', 'build-q4lite', 'strata'),
+    engineId,
+    mtpGguf: join(home, 'strata-mac-engine', 'mtp-q2_0.gguf'),
+    mtpDir: join(home, 'strata-mac-engine', 'mtp-qwen4-rt'),
+  };
+}
+
+/** MTP is used only by the fork engine, and only when the converted
+ *  blk.40 sidecar exists (passing --mtp without it exits at startup). */
+export function qwen4MtpEnabled(paths, override) {
+  if (override !== undefined) return Boolean(override) && paths.engineId === 'fork';
+  return paths.engineId === 'fork' && existsSync(paths.mtpGguf);
+}
+
+/** Production resolution: engine choice (auto/fork/legacy/env) + file set. */
+export function resolveQwen4Paths(choice) {
+  const home = homedir();
+  const picked = pickQwen4Engine(home, choice);
+  return qwen4Paths(home, { engineId: picked.id, engine: picked.engine });
 }
 
 /** Find the custom engine process in `ps` output, or null. Pure, for tests. */
 export function parseQwen4Process(psText) {
   for (const line of String(psText || '').split('\n')) {
-    if (!line.includes('build-q4lite/strata') || !line.includes('qwen4')) continue;
+    // Both binaries are named `strata` inside a q4lite build dir
+    // (build-q4lite legacy, build-metal-q4lite fork) and both reference
+    // the qwen4 pack/shards on their command line.
+    if (!/(?:build(?:-metal)?-q4lite)\/strata\b/.test(line) || !line.includes('qwen4')) continue;
     const pid = Number(line.trim().split(/\s+/)[0]);
     if (!Number.isInteger(pid) || pid <= 0) continue;
     const ctx = /--max-context\s+(\d+)/.exec(line)?.[1];
@@ -74,10 +136,18 @@ export function qwen4ArenaPlan(mode = 'performance', ramGb = totalmem() / 107374
   return { mode: m, ramGb: r1(ram), arenaGb, keepFreeGb, plannedGb: r1(arenaGb + 4.9) };
 }
 
-export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan()) {
+export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp } = {}) {
   const { shard1, shard2 } = pickShards(shards);
   const engineDir = dirname(dirname(paths.engine));
-  return `cd ${engineDir} && STRATA_METAL_PREFETCH=10 STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./build-q4lite/strata --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context 32768 --mmap-experts --spec 2 --prefill auto --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
+  const relExe = paths.engine.slice(engineDir.length + 1);
+  const useMtp = qwen4MtpEnabled(paths, mtp);
+  const forkEnv = paths.engineId === 'fork'
+    ? ' STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15'
+    : '';
+  const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
+  const spec = useMtp ? '3' : '2';
+  const cacheArgs = paths.engineId === 'fork' ? ' --expert-cache 64' : '';
+  return `cd ${engineDir} && STRATA_METAL_PREFETCH=10${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context 32768 --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
 }
 
 /**
@@ -85,10 +155,11 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan()) {
  * (stays resident, line protocol on stdin/stdout) instead of one-shot
  * generation. Pure, for tests. Returns null when a shard is missing.
  */
-export function buildQwen4ServeArgs(paths, shards) {
+export function buildQwen4ServeArgs(paths, shards, { mtp } = {}) {
   const { shard1, shard2 } = pickShards(shards);
   if (!shard1 || !shard2) return null;
-  return [
+  const useMtp = qwen4MtpEnabled(paths, mtp);
+  const args = [
     '--serve',
     '--pack', paths.pack,
     '--native', join(paths.shardsDir, shard1),
@@ -96,9 +167,12 @@ export function buildQwen4ServeArgs(paths, shards) {
     '--expert-profile', paths.profile,
     '--max-context', '32768',
     '--mmap-experts',
-    '--spec', '2',
-    '--prefill', 'auto',
+    '--spec', useMtp ? '3' : '2',
   ];
+  if (paths.engineId === 'fork') args.push('--expert-cache', '64');
+  args.push('--prefill', 'auto');
+  if (useMtp) args.push('--mtp', paths.mtpDir);
+  return args;
 }
 
 /** Why a GUI launch cannot run right now, or null when it can. Pure. */
@@ -119,8 +193,8 @@ async function psText() {
   }
 }
 
-export async function qwen4Status({ mode } = {}) {
-  const paths = qwen4Paths();
+export async function qwen4Status({ mode, engine } = {}) {
+  const paths = resolveQwen4Paths(engine);
   const plan = qwen4ArenaPlan(mode);
   let shards = [];
   try {
@@ -134,6 +208,9 @@ export async function qwen4Status({ mode } = {}) {
     profile: existsSync(paths.profile),
     engine: existsSync(paths.engine),
     enginePath: paths.engine,
+    engineId: paths.engineId,
+    quant: paths.quant,
+    mtp: qwen4MtpEnabled(paths),
     running: parseQwen4Process(await psText()),
     command: buildQwen4Command(paths, shards, plan),
     arenaPlan: plan,
@@ -261,15 +338,15 @@ function ensureTokenizer(ggufPath) {
   return tokenizerClient();
 }
 
-export async function launchQwen4({ mode } = {}) {
+export async function launchQwen4({ mode, engine } = {}) {
   const plan = qwen4ArenaPlan(mode);
+  const paths = resolveQwen4Paths(engine);
+  const engineMeta = { engineId: paths.engineId, quant: paths.quant, mtp: qwen4MtpEnabled(paths) };
   if (serveChild && !serveChild.killed && serveChild.exitCode === null) {
-    return { pid: serveChild.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode };
+    return { pid: serveChild.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
   }
   const running = parseQwen4Process(await psText());
-  if (running) return { pid: running.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode };
-
-  const paths = qwen4Paths();
+  if (running) return { pid: running.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
   let shards = [];
   try {
     shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort();
@@ -289,6 +366,12 @@ export async function launchQwen4({ mode } = {}) {
       STRATA_METAL_PREFETCH: '10',
       STRATA_METAL_KEEP_FREE_GB: Number(plan.keepFreeGb).toFixed(1),
       STRATA_METAL_ARENA_GB: Number(plan.arenaGb).toFixed(1),
+      ...(paths.engineId === 'fork' ? {
+        STRATA_FORK_SKIP_HOST_DENSE: '1',
+        STRATA_FORK_SKIP_HOST_HEAD: '1',
+        STRATA_METAL_PREFETCH2: '0',
+        STRATA_METAL_CLASS_WASTE: '0.15',
+      } : {}),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -313,7 +396,7 @@ export async function launchQwen4({ mode } = {}) {
   };
   child.once('exit', forget);
   child.once('error', forget);
-  return { pid: child.pid, alreadyRunning: false, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode };
+  return { pid: child.pid, alreadyRunning: false, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
 }
 
 /**
@@ -328,7 +411,7 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
     throw new Error('Qwen4 is not running in this app session — launch it first (/launch qwen4), then just type to chat.');
   }
 
-  const paths = qwen4Paths();
+  const paths = resolveQwen4Paths();
   let shards = [];
   try { shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort(); } catch { /* handled below */ }
   const { shard1 } = pickShards(shards);
