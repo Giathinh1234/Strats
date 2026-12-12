@@ -326,12 +326,15 @@ export function ModelsScreen() {
                       { value: '32768', label: '32k' },
                       { value: '65536', label: '64k' },
                       { value: '131072', label: '128k' },
+                      { value: '262144', label: '256k' },
                     ]}
                   />
                   <p className="small muted">
-                    {qwen4Context > 32768
-                      ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
-                      : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
+                    {qwen4Context >= 262144
+                      ? '256k launches with spec 2 (the model supports up to 1M). The KV cache is big at this size — expect slower decode and high memory use.'
+                      : qwen4Context > 32768
+                        ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
+                        : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
                   </p>
                 </>
               )}

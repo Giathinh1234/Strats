@@ -221,13 +221,16 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(pickQwen4Context(undefined), 32768);
   assert.equal(pickQwen4Context('65536'), 65536);
   assert.equal(pickQwen4Context(131072), 131072);
+  assert.equal(pickQwen4Context(262144), 262144);
   assert.equal(pickQwen4Context('bogus'), 32768);
   assert.equal(pickQwen4Context(9999), 32768);
   assert.equal(qwen4SpecForContext(32768, true), 3);
   assert.equal(qwen4SpecForContext(32768, false), 2);
   assert.equal(qwen4SpecForContext(65536, true), 2);
   assert.equal(qwen4SpecForContext(131072, true), 2);
+  assert.equal(qwen4SpecForContext(262144, true), 2);
   assert.match(qwen4SpecLabel(65536, true), /spec 2 \(long context 64k\)/);
+  assert.match(qwen4SpecLabel(262144, true), /spec 2 \(long context 256k\)/);
   assert.match(qwen4SpecLabel(32768, true), /spec 3 \+ MTP/);
   assert.equal(qwen4SpecLabel(32768, false), 'spec 2');
 
@@ -246,4 +249,7 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   const command = buildQwen4Command(forkPaths, shards, qwen4ArenaPlan('performance', 16), { mtp: true, context: 65536 });
   assert.match(command, /--max-context 65536/);
   assert.match(command, /--spec 2\b/);
+  const widest = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 262144 });
+  assert.equal(widest[widest.indexOf('--max-context') + 1], '262144');
+  assert.equal(widest[widest.indexOf('--spec') + 1], '2');
 });

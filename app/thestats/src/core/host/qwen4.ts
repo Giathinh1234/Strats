@@ -14,7 +14,7 @@ export type Qwen4Variant = 'a' | 'control' | 'b';
 
 /** Launch context sizes. Above 32k the host launches spec 2 (measured
  *  faster at 50k tokens); 32k keeps spec 3 + MTP. */
-export type Qwen4Context = 32768 | 65536 | 131072;
+export type Qwen4Context = 32768 | 65536 | 131072 | 262144;
 
 export interface Qwen4Status {
   present: boolean;

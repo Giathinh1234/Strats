@@ -128,7 +128,7 @@ export function qwen4VariantLabel(variant) {
  * anything longer launches spec 2. Unknown contexts fall back to 32768.
  * Pure, for tests.
  */
-export const QWEN4_CONTEXTS = [32768, 65536, 131072];
+export const QWEN4_CONTEXTS = [32768, 65536, 131072, 262144];
 
 export function pickQwen4Context(choice) {
   const n = Number(choice);
