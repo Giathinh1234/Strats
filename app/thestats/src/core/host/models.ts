@@ -52,6 +52,7 @@ export interface HostNativeState {
     summary?: string | null;
     error?: string | null;
     model?: string;
+    startedAt?: string;
   }>;
   catalog?: unknown;
   installed?: {

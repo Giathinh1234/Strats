@@ -11,17 +11,12 @@ export interface ChatRequest {
   thinkingBudget?: number;
 }
 
-/** POST `/api/chat/stream` and consume its NDJSON frames. */
-export async function streamChat(request: ChatRequest, onFrame: (frame: ChatFrame) => void, signal?: AbortSignal): Promise<void> {
-  const response = await fetch('/api/chat/stream', {
+/** POST an NDJSON-streaming chat endpoint and consume its frames. */
+async function postNdjson(path: string, body: unknown, onFrame: (frame: ChatFrame) => void, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(path, {
     method: 'POST',
     headers: headers(true),
-    body: JSON.stringify({
-      ...request,
-      useTools: false,
-      thinking: request.thinking ?? 'Medium',
-      thinkingBudget: request.thinkingBudget ?? 0,
-    }),
+    body: JSON.stringify(body),
     signal,
   });
   if (!response.ok || !response.body) {
@@ -48,6 +43,33 @@ export async function streamChat(request: ChatRequest, onFrame: (frame: ChatFram
   if (buffer.trim()) {
     try { onFrame(JSON.parse(buffer.trim()) as ChatFrame); } catch { /* ignore */ }
   }
+}
+
+/** POST `/api/chat/stream` (native Strata Control models) and consume its NDJSON frames. */
+export async function streamChat(request: ChatRequest, onFrame: (frame: ChatFrame) => void, signal?: AbortSignal): Promise<void> {
+  return postNdjson('/api/chat/stream', {
+    ...request,
+    useTools: false,
+    thinking: request.thinking ?? 'Medium',
+    thinkingBudget: request.thinkingBudget ?? 0,
+  }, onFrame, signal);
+}
+
+export interface Qwen4ChatRequest {
+  message: string;
+  history: Array<{ role: string; content: string }>;
+  maxNew?: number;
+}
+
+/** POST `/api/qwen4/chat` (the resident custom-engine sidecar) — same NDJSON
+ *  frame shape (`delta`/`done`/`error`); deltas carry raw model text,
+ *  including any `<think>` markup the caller splits out. */
+export async function streamQwen4Chat(request: Qwen4ChatRequest, onFrame: (frame: ChatFrame) => void, signal?: AbortSignal): Promise<void> {
+  return postNdjson('/api/qwen4/chat', {
+    message: request.message,
+    history: request.history,
+    ...(request.maxNew ? { maxNew: request.maxNew } : {}),
+  }, onFrame, signal);
 }
 
 export async function stopChat(sessionId: string): Promise<void> {

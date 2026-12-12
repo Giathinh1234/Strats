@@ -6,10 +6,12 @@ import {
   hostHealth,
   listChats,
   nativeState,
+  qwen4Status,
   readChat,
   saveChat,
   stopChat,
   streamChat,
+  streamQwen4Chat,
   type ChatFrame,
 } from '../../core/host';
 import type { ChatMessage, ChatSession } from '../../core/types';
@@ -283,6 +285,7 @@ export function ChatScreen() {
         }
       }
       let nativeModelId: string | undefined;
+      let useQwen4 = false;
       if (hostLiveRef.current) {
         // Wait for a ready instance instead of firing a turn at a model
         // that is still loading (or not loaded at all): the idle-looking
@@ -306,17 +309,61 @@ export function ChatScreen() {
           }
         }
         if (!ready) {
-          const failedJob = [...(native?.jobs ?? [])].reverse().find((job) => job.kind === 'load' && job.state === 'error');
-          const message = failedJob
-            ? `The model could not be loaded: ${failedJob.error ?? failedJob.summary ?? 'the load failed'}. You can retry from Models.`
-            : 'No model is loaded yet. Load one in Models (or with the strata CLI), then send again.';
-          updateMessage(session.id, assistantId, { streaming: false, error: message });
-          toast(message, 'danger');
-          return;
+          // No native instance: fall back to the resident Qwen4 sidecar
+          // (same precedence as the tstrat CLI). This gate used to error
+          // here even with Qwen4 running, which read as "chat won't send".
+          const qw4 = await qwen4Status().catch(() => null);
+          if (qw4?.running) {
+            useQwen4 = true;
+            setStage('Sending to Qwen4…', 35);
+          } else {
+            // Only a *recent* failed load is worth naming: jobs persist
+            // across restarts, so an old error must not masquerade as the
+            // reason this send failed.
+            const failedJob = [...(native?.jobs ?? [])].reverse().find((job) => {
+              if (job.kind !== 'load' || job.state !== 'error') return false;
+              const started = Date.parse(job.startedAt ?? '');
+              return Number.isFinite(started) && Date.now() - started < 15 * 60_000;
+            });
+            const message = failedJob
+              ? `The model could not be loaded: ${failedJob.error ?? failedJob.summary ?? 'the load failed'}. You can retry from Models.`
+              : 'No model is loaded yet. Load a native model in Models or launch Qwen4 there, then send again.';
+            updateMessage(session.id, assistantId, { streaming: false, error: message });
+            toast(message, 'danger');
+            return;
+          }
+        } else {
+          nativeModelId = ready.id;
         }
-        nativeModelId = ready.id;
       }
-      await streamChat({ sessionId: session.id, message: text, history, nativeModelId, thinking: 'Medium' }, (frame: ChatFrame) => {
+      // Qwen4 sidecar deltas carry raw <think>…</think> markup inline;
+      // split it into reasoning vs content (holding back a possible split
+      // tag tail between chunks). Native frames arrive pre-separated.
+      const think = { on: false, buf: '' };
+      const splitQwen4Delta = (chunk: string): { content: string; reasoning: string } => {
+        let buf = think.buf + chunk;
+        think.buf = '';
+        let content = '';
+        let reasoning = '';
+        for (;;) {
+          if (!think.on) {
+            const i = buf.indexOf('<think>');
+            if (i >= 0) { content += buf.slice(0, i); buf = buf.slice(i + 7); think.on = true; continue; }
+            const hold = Math.min(6, buf.length);
+            content += buf.slice(0, buf.length - hold);
+            think.buf = buf.slice(buf.length - hold);
+            break;
+          }
+          const i = buf.indexOf('</think>');
+          if (i >= 0) { reasoning += buf.slice(0, i); buf = buf.slice(i + 8); think.on = false; continue; }
+          const hold = Math.min(7, buf.length);
+          reasoning += buf.slice(0, buf.length - hold);
+          think.buf = buf.slice(buf.length - hold);
+          break;
+        }
+        return { content, reasoning };
+      };
+      const onFrame = (frame: ChatFrame) => {
         const type = String(frame.type ?? '');
         if (type === 'queued') {
           setStage('Queued…', 10);
@@ -327,10 +374,22 @@ export function ChatScreen() {
           const addition = String(frame.text ?? '');
           if (addition) {
             setStage('Writing the answer…', 80);
-            patchSession(session.id, (current) => ({
-            ...current,
-            messages: current.messages.map((message) => message.id === assistantId ? { ...message, content: message.content + addition } : message),
-          }));
+            if (useQwen4) {
+              const parts = splitQwen4Delta(addition);
+              patchSession(session.id, (current) => ({
+                ...current,
+                messages: current.messages.map((message) => message.id === assistantId ? {
+                  ...message,
+                  content: message.content + parts.content,
+                  reasoning: (message.reasoning ?? '') + parts.reasoning,
+                } : message),
+              }));
+            } else {
+              patchSession(session.id, (current) => ({
+              ...current,
+              messages: current.messages.map((message) => message.id === assistantId ? { ...message, content: message.content + addition } : message),
+            }));
+            }
           }
         } else if (type === 'reasoning') {
           const addition = String(frame.text ?? '');
@@ -355,6 +414,16 @@ export function ChatScreen() {
           updateMessage(session.id, assistantId, { streaming: false, error: message });
           setStreaming(null);
         } else if (type === 'done') {
+          if (useQwen4 && think.buf) {
+            const tail = think.buf;
+            think.buf = '';
+            patchSession(session.id, (current) => ({
+              ...current,
+              messages: current.messages.map((message) => message.id === assistantId
+                ? { ...message, ...(think.on ? { reasoning: (message.reasoning ?? '') + tail } : { content: message.content + tail }) }
+                : message),
+            }));
+          }
           updateMessage(session.id, assistantId, {
             streaming: false,
             ...(typeof frame.tokensOut === 'number' ? { tokens: frame.tokensOut } : {}),
@@ -362,7 +431,12 @@ export function ChatScreen() {
           });
           setStreaming(null);
         }
-      }, controller.signal);
+      };
+      if (useQwen4) {
+        await streamQwen4Chat({ message: text, history }, onFrame, controller.signal);
+      } else {
+        await streamChat({ sessionId: session.id, message: text, history, nativeModelId, thinking: 'Medium' }, onFrame, controller.signal);
+      }
     } catch (error) {
       if ((error as Error).name !== 'AbortError') {
         updateMessage(session.id, assistantId, {
