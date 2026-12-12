@@ -223,7 +223,7 @@ export function SettingsScreen() {
           <div className="about">
             <div className="about__mark"><img src="/brand/strats-mark-dark.svg" alt="" width={36} height={36} /></div>
             <div>
-              <h3>The Strats <span className="muted">v0.1.0</span></h3>
+              <h3>The Strats <span className="muted">v0.1.1</span></h3>
               <p>A modular front end for Strata. The stats screen, the model library, the chat shell and the consent-first thermal helper are separate pieces.</p>
             </div>
           </div>

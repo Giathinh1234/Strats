@@ -24,7 +24,6 @@ export function Sidebar() {
           {!collapsed ? (
             <span className="brand__text">
               <strong>The Strats</strong>
-              <small>by Strata</small>
             </span>
           ) : null}
         </button>
@@ -77,7 +76,7 @@ export function Sidebar() {
         <button type="button" className="icon-btn" aria-label={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}>
           <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        {!collapsed ? <span className="sidebar__version">v0.1.0 · fork</span> : null}
+        {!collapsed ? <span className="sidebar__version">v0.1.1 · fork</span> : null}
         {!collapsed ? <span className={`sidebar__pressure sidebar__pressure--${pressureTone}`}>{pressure}</span> : null}
       </div>
     </aside>

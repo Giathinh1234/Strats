@@ -1,6 +1,6 @@
 [package]
 name = "machine-guard"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Rust port of the machine-guard core: Normal/Performance/Sport+ modes with swap (>=1GB) and ~30W RAM back-down. Zero dependencies."
 license = "MIT"

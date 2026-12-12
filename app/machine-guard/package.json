@@ -1,6 +1,6 @@
 {
   "name": "the-strats-machine-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Modular RAM/power guard: Normal/Performance/Sport+ modes with swap (≥1 GB) and ~30 W back-down. Dependency-free, transport-agnostic core for implementing the same guard in any app.",
   "type": "module",
