@@ -94,6 +94,32 @@ export function resolveQwen4Paths(choice) {
   return qwen4Paths(home, { engineId: picked.id, engine: picked.engine });
 }
 
+/**
+ * Launch variants for the fork engine (measured 2026-12-12, bench3):
+ *  - 'a' (default): experts-copy sidecar next to the GGUF (engine
+ *    auto-detects it) — same tokens as Control, no scattered reads.
+ *  - 'control' (legacy): plain GGUF reads via STRATA_METAL_CONTIG=0.
+ *  - 'b' (legacy): CONTIG=0 + STRATA_METAL_F16=1 rough math — 100% token
+ *    match on short tasks, drifts on long ones, no measured speed win.
+ * Unknown choices fall back to 'a'. Pure, for tests.
+ */
+export function pickQwen4Variant(choice) {
+  const c = String(choice || 'a').toLowerCase();
+  return c === 'control' || c === 'b' ? c : 'a';
+}
+
+export function qwen4VariantEnv(variant) {
+  const v = pickQwen4Variant(variant);
+  if (v === 'control') return { STRATA_METAL_CONTIG: '0' };
+  if (v === 'b') return { STRATA_METAL_CONTIG: '0', STRATA_METAL_F16: '1' };
+  return {};
+}
+
+export function qwen4VariantLabel(variant) {
+  const v = pickQwen4Variant(variant);
+  return v === 'control' ? 'Control (legacy)' : v === 'b' ? 'B · F16 (legacy)' : 'A · experts copy';
+}
+
 /** Find the custom engine process in `ps` output, or null. Pure, for tests. */
 export function parseQwen4Process(psText) {
   for (const line of String(psText || '').split('\n')) {
@@ -141,18 +167,21 @@ export function qwen4ArenaPlan(mode = 'performance', ramGb = totalmem() / 107374
   return { mode: m, ramGb: r1(ram), arenaGb, keepFreeGb, plannedGb: r1(arenaGb + 4.9) };
 }
 
-export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp } = {}) {
+export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp, variant } = {}) {
   const { shard1, shard2 } = pickShards(shards);
   const engineDir = dirname(dirname(paths.engine));
   const relExe = paths.engine.slice(engineDir.length + 1);
   const useMtp = qwen4MtpEnabled(paths, mtp);
+  const variantEnv = paths.engineId === 'fork'
+    ? Object.entries(qwen4VariantEnv(variant)).map(([k, v]) => ` ${k}=${v}`).join('')
+    : '';
   const forkEnv = paths.engineId === 'fork'
-    ? ` STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}`
+    ? ` STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}${variantEnv}`
     : '';
   const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
   const spec = useMtp ? '3' : '2';
   const cacheArgs = paths.engineId === 'fork' ? ' --expert-cache 64' : '';
-  return `cd ${engineDir} && STRATA_METAL_PREFETCH=10${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context 32768 --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
+  return `cd ${engineDir} && STRATA_METAL_PREFETCH=6${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context 32768 --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
 }
 
 /**
@@ -198,9 +227,10 @@ async function psText() {
   }
 }
 
-export async function qwen4Status({ mode, engine } = {}) {
+export async function qwen4Status({ mode, engine, variant } = {}) {
   const paths = resolveQwen4Paths(engine);
   const plan = qwen4ArenaPlan(mode);
+  const v = pickQwen4Variant(variant);
   let shards = [];
   try {
     shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort();
@@ -217,7 +247,9 @@ export async function qwen4Status({ mode, engine } = {}) {
     quant: paths.quant,
     mtp: qwen4MtpEnabled(paths),
     running: parseQwen4Process(await psText()),
-    command: buildQwen4Command(paths, shards, plan),
+    variant: v,
+    variantLabel: qwen4VariantLabel(v),
+    command: buildQwen4Command(paths, shards, plan, { variant: v }),
     arenaPlan: plan,
   };
 }
@@ -343,10 +375,11 @@ function ensureTokenizer(ggufPath) {
   return tokenizerClient();
 }
 
-export async function launchQwen4({ mode, engine } = {}) {
+export async function launchQwen4({ mode, engine, variant } = {}) {
   const plan = qwen4ArenaPlan(mode);
   const paths = resolveQwen4Paths(engine);
-  const engineMeta = { engineId: paths.engineId, quant: paths.quant, mtp: qwen4MtpEnabled(paths) };
+  const v = pickQwen4Variant(variant);
+  const engineMeta = { engineId: paths.engineId, quant: paths.quant, mtp: qwen4MtpEnabled(paths), variant: v };
   if (serveChild && !serveChild.killed && serveChild.exitCode === null) {
     return { pid: serveChild.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
   }
@@ -368,7 +401,7 @@ export async function launchQwen4({ mode, engine } = {}) {
     cwd: dirname(dirname(paths.engine)),
     env: {
       ...process.env,
-      STRATA_METAL_PREFETCH: '10',
+      STRATA_METAL_PREFETCH: '6',
       STRATA_METAL_KEEP_FREE_GB: Number(plan.keepFreeGb).toFixed(1),
       STRATA_METAL_ARENA_GB: Number(plan.arenaGb).toFixed(1),
       ...(paths.engineId === 'fork' ? {
@@ -380,6 +413,9 @@ export async function launchQwen4({ mode, engine } = {}) {
         // profile tok/s-neutral, residency metrics better. Arena stays mode-derived.
         STRATA_METAL_IO_THREADS: '4',
         ...(existsSync(learnedProfilePath()) ? { STRATA_METAL_EXPERT_PROFILE: learnedProfilePath() } : {}),
+        // Variant: 'a' (default) reads the experts-copy sidecar beside the
+        // GGUF; 'control'/'b' are legacy options (CONTIG=0, B adds F16=1).
+        ...qwen4VariantEnv(v),
       } : {}),
     },
     stdio: ['pipe', 'pipe', 'pipe'],

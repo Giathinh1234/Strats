@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Engine, pickQwen4Files, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, stopQwen4Process } from '../server/qwen4-status.mjs';
+import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process } from '../server/qwen4-status.mjs';
 
 test('qwen4 status: process parser finds only the custom engine', () => {
   const ps = [
@@ -176,4 +176,43 @@ test('qwen4 serve args: fork adds MTP spec3 + expert-cache only when enabled', (
   assert.equal(qwen4MtpEnabled(forkPaths, true), true);
   assert.equal(qwen4MtpEnabled(legacyPaths, true), false);
   assert.equal(qwen4MtpEnabled(forkPaths, false), false);
+});
+
+test('qwen4 variant: a is default, control/b are the legacy options', () => {
+  assert.equal(pickQwen4Variant(undefined), 'a');
+  assert.equal(pickQwen4Variant(''), 'a');
+  assert.equal(pickQwen4Variant('bogus'), 'a');
+  assert.equal(pickQwen4Variant('A'), 'a');
+  assert.equal(pickQwen4Variant('control'), 'control');
+  assert.equal(pickQwen4Variant('CONTROL'), 'control');
+  assert.equal(pickQwen4Variant('b'), 'b');
+  assert.deepEqual(qwen4VariantEnv('a'), {});
+  assert.deepEqual(qwen4VariantEnv('control'), { STRATA_METAL_CONTIG: '0' });
+  assert.deepEqual(qwen4VariantEnv('b'), { STRATA_METAL_CONTIG: '0', STRATA_METAL_F16: '1' });
+  assert.deepEqual(qwen4VariantEnv('bogus'), {});
+  assert.match(qwen4VariantLabel('a'), /experts copy/);
+  assert.match(qwen4VariantLabel('control'), /legacy/i);
+  assert.match(qwen4VariantLabel('b'), /legacy/i);
+});
+
+test('qwen4 variant: fork command carries the variant env, a stays clean', () => {
+  const shards = [
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
+  ];
+  const forkPaths = qwen4Paths('/Users/giathinh', {
+    engineId: 'fork',
+    engine: '/Users/giathinh/strata-mac-engine/engine-fork/build-metal-q4lite/strata',
+    files: pickQwen4Files('/Users/giathinh', 'fork', () => true),
+  });
+  const plan = qwen4ArenaPlan('performance', 16);
+  const a = buildQwen4Command(forkPaths, shards, plan, { variant: 'a' });
+  assert.equal(a.includes('STRATA_METAL_CONTIG'), false);
+  assert.equal(a.includes('STRATA_METAL_F16'), false);
+  const control = buildQwen4Command(forkPaths, shards, plan, { variant: 'control' });
+  assert.match(control, /STRATA_METAL_CONTIG=0/);
+  assert.equal(control.includes('STRATA_METAL_F16'), false);
+  const b = buildQwen4Command(forkPaths, shards, plan, { variant: 'b' });
+  assert.match(b, /STRATA_METAL_CONTIG=0/);
+  assert.match(b, /STRATA_METAL_F16=1/);
 });
