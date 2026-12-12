@@ -120,6 +120,31 @@ export function qwen4VariantLabel(variant) {
   return v === 'control' ? 'Control (legacy)' : v === 'b' ? 'B · F16 (legacy)' : 'A · experts copy';
 }
 
+/**
+ * Launch context + speculation depth (measured 2026-12-14, 50k tokens):
+ * at 32k the MTP drafter at spec 3 is fastest, but acceptance collapses
+ * with long context (0.595/draft at 50k) — spec 2 measured 11.40 tok/s
+ * vs spec 3's 10.48 there. So: 32k keeps spec 3 (or spec 2 without MTP);
+ * anything longer launches spec 2. Unknown contexts fall back to 32768.
+ * Pure, for tests.
+ */
+export const QWEN4_CONTEXTS = [32768, 65536, 131072];
+
+export function pickQwen4Context(choice) {
+  const n = Number(choice);
+  return QWEN4_CONTEXTS.includes(n) ? n : 32768;
+}
+
+export function qwen4SpecForContext(context, useMtp) {
+  return pickQwen4Context(context) > 32768 ? 2 : (useMtp ? 3 : 2);
+}
+
+export function qwen4SpecLabel(context, useMtp) {
+  const ctx = pickQwen4Context(context);
+  if (ctx > 32768) return `spec 2 (long context ${Math.round(ctx / 1024)}k)`;
+  return useMtp ? 'spec 3 + MTP' : 'spec 2';
+}
+
 /** Find the custom engine process in `ps` output, or null. Pure, for tests. */
 export function parseQwen4Process(psText) {
   for (const line of String(psText || '').split('\n')) {
@@ -167,11 +192,12 @@ export function qwen4ArenaPlan(mode = 'performance', ramGb = totalmem() / 107374
   return { mode: m, ramGb: r1(ram), arenaGb, keepFreeGb, plannedGb: r1(arenaGb + 4.9) };
 }
 
-export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp, variant } = {}) {
+export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp, variant, context } = {}) {
   const { shard1, shard2 } = pickShards(shards);
   const engineDir = dirname(dirname(paths.engine));
   const relExe = paths.engine.slice(engineDir.length + 1);
   const useMtp = qwen4MtpEnabled(paths, mtp);
+  const ctx = pickQwen4Context(context);
   const variantEnv = paths.engineId === 'fork'
     ? Object.entries(qwen4VariantEnv(variant)).map(([k, v]) => ` ${k}=${v}`).join('')
     : '';
@@ -179,9 +205,9 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp,
     ? ` STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}${variantEnv}`
     : '';
   const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
-  const spec = useMtp ? '3' : '2';
+  const spec = String(qwen4SpecForContext(ctx, useMtp));
   const cacheArgs = paths.engineId === 'fork' ? ' --expert-cache 64' : '';
-  return `cd ${engineDir} && STRATA_METAL_PREFETCH=6${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context 32768 --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
+  return `cd ${engineDir} && STRATA_METAL_PREFETCH=6${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context ${ctx} --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
 }
 
 /**
@@ -189,19 +215,20 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp,
  * (stays resident, line protocol on stdin/stdout) instead of one-shot
  * generation. Pure, for tests. Returns null when a shard is missing.
  */
-export function buildQwen4ServeArgs(paths, shards, { mtp } = {}) {
+export function buildQwen4ServeArgs(paths, shards, { mtp, context } = {}) {
   const { shard1, shard2 } = pickShards(shards);
   if (!shard1 || !shard2) return null;
   const useMtp = qwen4MtpEnabled(paths, mtp);
+  const ctx = pickQwen4Context(context);
   const args = [
     '--serve',
     '--pack', paths.pack,
     '--native', join(paths.shardsDir, shard1),
     '--ple-gguf', join(paths.shardsDir, shard2),
     '--expert-profile', paths.profile,
-    '--max-context', '32768',
+    '--max-context', String(ctx),
     '--mmap-experts',
-    '--spec', useMtp ? '3' : '2',
+    '--spec', String(qwen4SpecForContext(ctx, useMtp)),
   ];
   if (paths.engineId === 'fork') args.push('--expert-cache', '64');
   args.push('--prefill', 'auto');
@@ -210,11 +237,11 @@ export function buildQwen4ServeArgs(paths, shards, { mtp } = {}) {
 }
 
 /** Why a GUI launch cannot run right now, or null when it can. Pure. */
-export function qwen4LaunchBlocker(paths, shards, { pack, profile, engine }) {
+export function qwen4LaunchBlocker(paths, shards, { pack, profile, engine, context }) {
   if (!engine) return 'The custom q4_lite engine binary is missing.';
   if (!pack) return 'The Qwen4 pack is missing (packs/qwen4-q2k/index.txt).';
   if (!profile) return 'The Qwen4 expert profile is missing (qwen4-profile.bin).';
-  if (!buildQwen4ServeArgs(paths, shards)) return 'One of the Qwen4 GGUF shards is missing.';
+  if (!buildQwen4ServeArgs(paths, shards, { context })) return 'One of the Qwen4 GGUF shards is missing.';
   return null;
 }
 
@@ -227,10 +254,12 @@ async function psText() {
   }
 }
 
-export async function qwen4Status({ mode, engine, variant } = {}) {
+export async function qwen4Status({ mode, engine, variant, context } = {}) {
   const paths = resolveQwen4Paths(engine);
   const plan = qwen4ArenaPlan(mode);
   const v = pickQwen4Variant(variant);
+  const ctx = pickQwen4Context(context);
+  const useMtp = qwen4MtpEnabled(paths);
   let shards = [];
   try {
     shards = readdirSync(paths.shardsDir).filter((n) => n.endsWith('.gguf')).sort();
@@ -245,11 +274,14 @@ export async function qwen4Status({ mode, engine, variant } = {}) {
     enginePath: paths.engine,
     engineId: paths.engineId,
     quant: paths.quant,
-    mtp: qwen4MtpEnabled(paths),
+    mtp: useMtp,
     running: parseQwen4Process(await psText()),
     variant: v,
     variantLabel: qwen4VariantLabel(v),
-    command: buildQwen4Command(paths, shards, plan, { variant: v }),
+    contextMax: ctx,
+    spec: qwen4SpecForContext(ctx, useMtp),
+    specLabel: qwen4SpecLabel(ctx, useMtp),
+    command: buildQwen4Command(paths, shards, plan, { variant: v, context: ctx }),
     arenaPlan: plan,
   };
 }
@@ -375,11 +407,13 @@ function ensureTokenizer(ggufPath) {
   return tokenizerClient();
 }
 
-export async function launchQwen4({ mode, engine, variant } = {}) {
+export async function launchQwen4({ mode, engine, variant, context } = {}) {
   const plan = qwen4ArenaPlan(mode);
   const paths = resolveQwen4Paths(engine);
   const v = pickQwen4Variant(variant);
-  const engineMeta = { engineId: paths.engineId, quant: paths.quant, mtp: qwen4MtpEnabled(paths), variant: v };
+  const ctx = pickQwen4Context(context);
+  const useMtp = qwen4MtpEnabled(paths);
+  const engineMeta = { engineId: paths.engineId, quant: paths.quant, mtp: useMtp, variant: v, contextMax: ctx, spec: qwen4SpecForContext(ctx, useMtp), specLabel: qwen4SpecLabel(ctx, useMtp) };
   if (serveChild && !serveChild.killed && serveChild.exitCode === null) {
     return { pid: serveChild.pid, alreadyRunning: true, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
   }
@@ -393,11 +427,12 @@ export async function launchQwen4({ mode, engine, variant } = {}) {
     pack: existsSync(paths.packIndex),
     profile: existsSync(paths.profile),
     engine: existsSync(paths.engine),
+    context: ctx,
   });
   if (blocker) throw new Error(blocker);
 
   const log = createWriteStream(join(tmpdir(), 'strats-qwen4-serve.log'), { flags: 'a' });
-  const child = spawn(paths.engine, buildQwen4ServeArgs(paths, shards), {
+  const child = spawn(paths.engine, buildQwen4ServeArgs(paths, shards, { context: ctx }), {
     cwd: dirname(dirname(paths.engine)),
     env: {
       ...process.env,

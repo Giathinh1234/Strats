@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process } from '../server/qwen4-status.mjs';
+import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Context, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4SpecForContext, qwen4SpecLabel, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process } from '../server/qwen4-status.mjs';
 
 test('qwen4 status: process parser finds only the custom engine', () => {
   const ps = [
@@ -215,4 +215,35 @@ test('qwen4 variant: fork command carries the variant env, a stays clean', () =>
   const b = buildQwen4Command(forkPaths, shards, plan, { variant: 'b' });
   assert.match(b, /STRATA_METAL_CONTIG=0/);
   assert.match(b, /STRATA_METAL_F16=1/);
+});
+
+test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
+  assert.equal(pickQwen4Context(undefined), 32768);
+  assert.equal(pickQwen4Context('65536'), 65536);
+  assert.equal(pickQwen4Context(131072), 131072);
+  assert.equal(pickQwen4Context('bogus'), 32768);
+  assert.equal(pickQwen4Context(9999), 32768);
+  assert.equal(qwen4SpecForContext(32768, true), 3);
+  assert.equal(qwen4SpecForContext(32768, false), 2);
+  assert.equal(qwen4SpecForContext(65536, true), 2);
+  assert.equal(qwen4SpecForContext(131072, true), 2);
+  assert.match(qwen4SpecLabel(65536, true), /spec 2 \(long context 64k\)/);
+  assert.match(qwen4SpecLabel(32768, true), /spec 3 \+ MTP/);
+  assert.equal(qwen4SpecLabel(32768, false), 'spec 2');
+
+  const shards = [
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
+  ];
+  const forkPaths = qwen4Paths('/Users/giathinh', { engineId: 'fork', files: pickQwen4Files('/Users/giathinh', 'fork', () => true) });
+  const long = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 65536 });
+  assert.equal(long[long.indexOf('--max-context') + 1], '65536');
+  assert.equal(long[long.indexOf('--spec') + 1], '2');
+  assert.equal(long[long.indexOf('--mtp') + 1], forkPaths.mtpDir);
+  const short = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
+  assert.equal(short[short.indexOf('--max-context') + 1], '32768');
+  assert.equal(short[short.indexOf('--spec') + 1], '3');
+  const command = buildQwen4Command(forkPaths, shards, qwen4ArenaPlan('performance', 16), { mtp: true, context: 65536 });
+  assert.match(command, /--max-context 65536/);
+  assert.match(command, /--spec 2\b/);
 });

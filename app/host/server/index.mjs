@@ -1790,7 +1790,7 @@ async function api(req, res, path, method, url) {
   if (path === '/api/setup' && method === 'GET') return json(res, 200, setupState());
   if (path === '/api/setup/link-state' && method === 'GET') return json(res, 200, store.linkStateView());
   if (path === '/api/qwen4/status' && method === 'GET') {
-    try { return json(res, 200, await qwen4Status({ mode: machineGuard.snapshot().mode, engine: url.searchParams.get('engine') || undefined, variant: url.searchParams.get('variant') || undefined })); }
+    try { return json(res, 200, await qwen4Status({ mode: machineGuard.snapshot().mode, engine: url.searchParams.get('engine') || undefined, variant: url.searchParams.get('variant') || undefined, context: url.searchParams.get('context') || undefined })); }
     catch { return json(res, 200, { present: false, pack: false, shards: [], profile: false, engine: false, running: null, command: '' }); }
   }
   if (path === '/api/qwen4/stop' && method === 'POST') {
@@ -1800,7 +1800,7 @@ async function api(req, res, path, method, url) {
   }
   if (path === '/api/qwen4/launch' && method === 'POST') {
     const body = await readBody(req);
-    try { return json(res, 200, await launchQwen4({ mode: machineGuard.snapshot().mode, engine: body?.engine || undefined, variant: body?.variant || undefined })); }
+    try { return json(res, 200, await launchQwen4({ mode: machineGuard.snapshot().mode, engine: body?.engine || undefined, variant: body?.variant || undefined, context: body?.context || undefined })); }
     catch (err) { return error(res, 400, err.message); }
   }
   if (path === '/api/qwen4/chat' && method === 'POST') {

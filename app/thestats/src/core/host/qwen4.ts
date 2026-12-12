@@ -4,12 +4,17 @@ import { get, send } from './client';
  * Qwen4-35B-A3B custom-engine status. Qwen4 is not a Strata Control family,
  * so the host reports the local pack/shards/engine directly: `present`
  * when the files are on disk, `running` when the q4_lite engine process
- * is alive, and `command` is the exact measured run command (32k context,
- * 7.0 GB arena) the user can copy into a terminal.
+ * is alive, and `command` is the exact measured run command for the
+ * selected launch context (32k default) the user can copy into a terminal.
+ * Long contexts (64k/128k) launch with spec 2 — measured +9% at 50k tokens.
  */
 /** Launch variants: 'a' (default, experts-copy sidecar) plus the legacy
  *  'control' (plain GGUF reads) and 'b' (F16 rough math) options. */
 export type Qwen4Variant = 'a' | 'control' | 'b';
+
+/** Launch context sizes. Above 32k the host launches spec 2 (measured
+ *  faster at 50k tokens); 32k keeps spec 3 + MTP. */
+export type Qwen4Context = 32768 | 65536 | 131072;
 
 export interface Qwen4Status {
   present: boolean;
@@ -21,14 +26,20 @@ export interface Qwen4Status {
   quant?: string;
   variant?: Qwen4Variant;
   variantLabel?: string;
+  contextMax?: number;
+  spec?: number;
+  specLabel?: string;
   running: { pid: number; contextMax: number | null } | null;
   command: string;
 }
 
 /** `null` when the host is offline or the status read fails. */
-export async function qwen4Status(variant?: Qwen4Variant): Promise<Qwen4Status | null> {
+export async function qwen4Status(variant?: Qwen4Variant, context?: Qwen4Context): Promise<Qwen4Status | null> {
   try {
-    const qs = variant ? `?variant=${variant}` : '';
+    const params = new URLSearchParams();
+    if (variant) params.set('variant', variant);
+    if (context) params.set('context', String(context));
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const value = await get<Qwen4Status>(`/api/qwen4/status${qs}`, 8000);
     return value && typeof value.present === 'boolean' ? value : null;
   } catch {
@@ -47,6 +58,9 @@ export interface Qwen4Launch {
 }
 
 /** Launch the custom engine from the GUI (host spawns it in serve mode with fixed args). */
-export async function launchQwen4(variant?: Qwen4Variant): Promise<Qwen4Launch> {
-  return send<Qwen4Launch>('POST', '/api/qwen4/launch', variant ? { variant } : {}, 15_000);
+export async function launchQwen4(variant?: Qwen4Variant, context?: Qwen4Context): Promise<Qwen4Launch> {
+  const body: { variant?: Qwen4Variant; context?: Qwen4Context } = {};
+  if (variant) body.variant = variant;
+  if (context) body.context = context;
+  return send<Qwen4Launch>('POST', '/api/qwen4/launch', body, 15_000);
 }

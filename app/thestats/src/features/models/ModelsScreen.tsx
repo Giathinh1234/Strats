@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
-import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -97,6 +97,7 @@ export function ModelsScreen() {
   const [unloading, setUnloading] = useState<string | null>(null);
   const [qwen4, setQwen4] = useState<Qwen4Status | null>(null);
   const [qwen4Variant, setQwen4Variant] = useState<Qwen4Variant>('a');
+  const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(32768);
   const [stoppingQwen4, setStoppingQwen4] = useState(false);
   const [launchingQwen4, setLaunchingQwen4] = useState(false);
   const { guard, setGuard } = useMachineGuardState();
@@ -130,9 +131,9 @@ export function ModelsScreen() {
   // Qwen4 runs outside Strata Control (custom q4_lite engine), so its
   // card comes from the host's filesystem/process probe, refreshed too.
   const refreshQwen4 = useCallback(async () => {
-    const s = await qwen4Status(qwen4Variant);
+    const s = await qwen4Status(qwen4Variant, qwen4Context);
     if (s) setQwen4(s);
-  }, [qwen4Variant]);
+  }, [qwen4Variant, qwen4Context]);
 
   useEffect(() => {
     void refreshQwen4();
@@ -154,7 +155,7 @@ export function ModelsScreen() {
     if (qwen4?.running || launchingQwen4) return;
     setLaunchingQwen4(true);
     try {
-      const launched = await launchQwen4(qwen4Variant);
+      const launched = await launchQwen4(qwen4Variant, qwen4Context);
       toast(
         launched.alreadyRunning
           ? 'Qwen4 is already running.'
@@ -294,7 +295,7 @@ export function ModelsScreen() {
               </div>
               <p className="model-card__note">Not a Strata Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; chat with it in the tstrat terminal once launched — the GUI chat screen is not wired to it yet.</p>
               <div className="model-card__stats">
-                <div><span>Context</span><strong>{qwen4.running?.contextMax ? tok(qwen4.running.contextMax) : '32k run'}</strong></div>
+                <div><span>Context</span><strong>{qwen4.running?.contextMax ? tok(qwen4.running.contextMax) : `${tok(qwen4Context)} run`}</strong></div>
                 <div><span>Decode</span><strong>{qwen4.running ? `${fmt(telemetry.decodeTps, 1)} tok/s` : 'not running'}</strong></div>
                 <div><span>Engine</span><strong>{qwen4.engine ? 'q4_lite found' : 'engine missing'}</strong></div>
               </div>
@@ -316,6 +317,21 @@ export function ModelsScreen() {
                       : qwen4Variant === 'control'
                         ? 'Legacy: plain GGUF reads, no experts copy. Kept for comparison.'
                         : 'Legacy: F16 rough math. Identical tokens on short tasks; drifts on long ones.'}
+                  </p>
+                  <Segmented
+                    ariaLabel="Qwen4 launch context"
+                    value={String(qwen4Context)}
+                    onChange={(value) => setQwen4Context(Number(value) as Qwen4Context)}
+                    options={[
+                      { value: '32768', label: '32k' },
+                      { value: '65536', label: '64k' },
+                      { value: '131072', label: '128k' },
+                    ]}
+                  />
+                  <p className="small muted">
+                    {qwen4Context > 32768
+                      ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
+                      : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
                   </p>
                 </>
               )}
