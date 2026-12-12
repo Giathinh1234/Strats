@@ -19,6 +19,11 @@ import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
 
+// Fork learned arena profile (demand-counted STRP, 9177 pairs; see engine-fork stream.cpp).
+export function learnedProfilePath() {
+  return join(homedir(), 'strata-mac-engine', 'learned-profile.bin');
+}
+
 /**
  * Engine profiles. Two q4_lite binaries exist on this machine:
  *  - fork:   ~/strata-mac-engine/engine-fork/build-metal-q4lite/strata —
@@ -142,7 +147,7 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp 
   const relExe = paths.engine.slice(engineDir.length + 1);
   const useMtp = qwen4MtpEnabled(paths, mtp);
   const forkEnv = paths.engineId === 'fork'
-    ? ' STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15'
+    ? ` STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}`
     : '';
   const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
   const spec = useMtp ? '3' : '2';
@@ -371,6 +376,10 @@ export async function launchQwen4({ mode, engine } = {}) {
         STRATA_FORK_SKIP_HOST_HEAD: '1',
         STRATA_METAL_PREFETCH2: '0',
         STRATA_METAL_CLASS_WASTE: '0.15',
+        // Stack bake (2026-12-12 sprint): IO4 replicated +6.8% varied; learned arena
+        // profile tok/s-neutral, residency metrics better. Arena stays mode-derived.
+        STRATA_METAL_IO_THREADS: '4',
+        ...(existsSync(learnedProfilePath()) ? { STRATA_METAL_EXPERT_PROFILE: learnedProfilePath() } : {}),
       } : {}),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
