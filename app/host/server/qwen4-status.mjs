@@ -127,13 +127,13 @@ export function qwen4VariantLabel(variant) {
 }
 
 /**
- * Launch context + speculation depth (measured 2026-12-14, 50k tokens):
- * at 32k the MTP drafter at spec 3 is fastest, but acceptance collapses
- * with long context (0.595/draft at 50k) — spec 2 measured 11.40 tok/s
- * vs spec 3's 10.48 there. So: 32k keeps spec 3 (or spec 2 without MTP);
- * anything longer launches spec 2. Unknown contexts fall back to 262144
- * (256k is the app default now; the KV cost is the user's call).
- * Pure, for tests.
+ * Launch context + speculation depth (measured 2026-12-13, 10k and 50k tokens):
+ * at ≤32k the MTP drafter with a deep spec 6 window and --spec-min-p 0.4 is
+ * fastest: 21.4 tok/s on a fresh varied prompt and 19.7 tok/s with 10k tokens
+ * loaded (spec 3 + MTP measured 17.3 tok/s at 10k). At 50k acceptance collapses
+ * (0.595/draft) and spec 2 measured 11.40 tok/s vs spec 3's 10.48, so anything
+ * longer still launches spec 2. Unknown contexts fall back to 262144 (256k is
+ * the app default now; the KV cost is the user's call). Pure, for tests.
  */
 export const QWEN4_CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576];
 
@@ -178,14 +178,19 @@ export function qwen4ContextRisk(context) {
 }
 
 export function qwen4SpecForContext(context, useMtp) {
-  return pickQwen4Context(context) > 32768 ? 2 : (useMtp ? 3 : 2);
+  return pickQwen4Context(context) > 32768 ? 2 : (useMtp ? 6 : 2);
+}
+
+/** --spec-min-p only rides launches that use the deep MTP window. */
+export function qwen4SpecGate(context, useMtp) {
+  return useMtp && pickQwen4Context(context) <= 32768 ? 0.4 : null;
 }
 
 export function qwen4SpecLabel(context, useMtp) {
   const ctx = pickQwen4Context(context);
   const size = ctx >= 1048576 ? '1M' : `${Math.round(ctx / 1024)}k`;
   if (ctx > 32768) return `spec 2 (long context ${size})`;
-  return useMtp ? 'spec 3 + MTP' : 'spec 2';
+  return useMtp ? 'spec 6 + MTP, min-p 0.4' : 'spec 2';
 }
 
 /** Find the custom engine process in `ps` output, or null. Pure, for tests. */
@@ -253,8 +258,10 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp,
     : '';
   const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
   const spec = String(qwen4SpecForContext(ctx, useMtp));
+  const gate = qwen4SpecGate(ctx, useMtp);
+  const gateArgs = gate != null ? ` --spec-min-p ${gate}` : '';
   const cacheArgs = paths.engineId === 'fork' ? ' --expert-cache 64' : '';
-  return `cd ${engineDir} && STRATA_METAL_PREFETCH=6${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context ${ctx} --mmap-experts --spec ${spec}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
+  return `cd ${engineDir} && STRATA_METAL_PREFETCH=6${forkEnv} STRATA_METAL_KEEP_FREE_GB=${Number(plan.keepFreeGb).toFixed(1)} STRATA_METAL_ARENA_GB=${Number(plan.arenaGb).toFixed(1)} ./${relExe} --pack ${paths.pack} --native ${join(paths.shardsDir, shard1)} --ple-gguf ${join(paths.shardsDir, shard2)} --expert-profile ${paths.profile} --max-context ${ctx} --mmap-experts --spec ${spec}${gateArgs}${cacheArgs} --prefill auto${mtpArgs} --tokens "760,6511,314,9338,369" --max-new 64 --greedy --stats`;
 }
 
 /**
@@ -277,6 +284,8 @@ export function buildQwen4ServeArgs(paths, shards, { mtp, context } = {}) {
     '--mmap-experts',
     '--spec', String(qwen4SpecForContext(ctx, useMtp)),
   ];
+  const gate = qwen4SpecGate(ctx, useMtp);
+  if (gate != null) args.push('--spec-min-p', String(gate));
   if (paths.engineId === 'fork') args.push('--expert-cache', '64');
   args.push('--prefill', 'auto');
   if (useMtp) args.push('--mtp', paths.mtpDir);
@@ -473,16 +482,11 @@ async function qwen4LearnedProfileInfo() {
 export function qwen4SpeedTips({ engineId, mtp, contextMax, plan, learnedProfile, envOverrides } = {}) {
   const tips = [];
   if (engineId === 'fork') {
-    tips.push({
-      id: 'spec-min-p',
-      title: 'Try --spec-min-p 0.4 (untested)',
-      detail: 'Skip low-confidence draft rows so their experts are never read (estimated −8–18 MB/token on varied text). Needs a token-match screen before it ships; the host does not pass this flag yet.',
-    });
     if (!mtp) {
       tips.push({
         id: 'mtp-off',
         title: 'MTP drafter is off',
-        detail: 'With the blk.40 sidecar present, launches at ≤32k context use spec 3 + MTP — the fastest measured setup at 32k.',
+        detail: 'With the blk.40 sidecar present, launches at ≤32k context use spec 6 + --spec-min-p 0.4 with MTP — 21.4 tok/s fresh and 19.7 tok/s with 10k loaded (measured 2026-12-13).',
       });
     }
   }

@@ -24,7 +24,7 @@ test('qwen4 status: command names the pack, both shards and the profile', () => 
     'Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf',
   ], qwen4ArenaPlan('performance', 16));
   assert.match(command, /cd \/Users\/giathinh\/strata\/engine/);
-  assert.match(command, /--pack \/Users\/giathinh\/Documents\/Strata\/packs\/qwen4-q2k/);
+  assert.match(command, /--pack \/Users\/giathinh\/Documents\/Strata\/packs\/qwen4-q4k/);
   assert.match(command, /00001-of-00002\.gguf/);
   assert.match(command, /--ple-gguf .*00002-of-00002\.gguf/);
   assert.match(command, /--expert-profile \/Users\/giathinh\/Documents\/Strata\/qwen4-profile\.bin/);
@@ -54,14 +54,14 @@ test('qwen4 shards: sorted names still pick 00001 as native and 00002 as PLE', (
 test('qwen4 launch: serve argv is the measured run in --serve mode', () => {
   const paths = qwen4Paths('/Users/giathinh');
   const args = buildQwen4ServeArgs(paths, [
-    'Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf',
-    'Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf',
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
+    'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
   ]);
   assert.deepEqual(args, [
     '--serve',
-    '--pack', '/Users/giathinh/Documents/Strata/packs/qwen4-q2k',
-    '--native', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q2k/UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf',
-    '--ple-gguf', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q2k/UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf',
+    '--pack', '/Users/giathinh/Documents/Strata/packs/qwen4-q4k',
+    '--native', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q4k/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
+    '--ple-gguf', '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q4k/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
     '--expert-profile', '/Users/giathinh/Documents/Strata/qwen4-profile.bin',
     '--max-context', '262144',
     '--mmap-experts',
@@ -146,8 +146,8 @@ test('qwen4 engine pick: auto follows fork existence, explicit choice wins', () 
 });
 
 test('qwen4 files pick: fork prefers q4k, legacy prefers q2k, falls back', () => {
-  const hasQ4k = (p) => p.includes('qwen4-q4k');
-  const hasQ2k = (p) => p.includes('qwen4-q2k');
+  const hasQ4k = (p) => p.includes('q4k');
+  const hasQ2k = (p) => p.includes('q2k');
   const hasNone = () => false;
   assert.equal(pickQwen4Files('/h', 'fork', hasQ4k).quant, 'q4k');
   assert.equal(pickQwen4Files('/h', 'legacy', hasQ2k).quant, 'q2k');
@@ -164,12 +164,14 @@ test('qwen4 serve args: fork adds MTP spec3 + expert-cache only when enabled', (
   ];
   const forkPaths = qwen4Paths('/Users/giathinh', { engineId: 'fork', files: pickQwen4Files('/Users/giathinh', 'fork', () => true) });
   const withMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 32768 });
-  assert.equal(withMtp[withMtp.indexOf('--spec') + 1], '3');
+  assert.equal(withMtp[withMtp.indexOf('--spec') + 1], '6');
+  assert.equal(withMtp[withMtp.indexOf('--spec-min-p') + 1], '0.4');
   assert.equal(withMtp[withMtp.indexOf('--mtp') + 1], forkPaths.mtpDir);
   assert.equal(withMtp[withMtp.indexOf('--expert-cache') + 1], '64');
   const noMtp = buildQwen4ServeArgs(forkPaths, shards, { mtp: false });
   assert.equal(noMtp[noMtp.indexOf('--spec') + 1], '2');
   assert.equal(noMtp.includes('--mtp'), false);
+  assert.equal(noMtp.includes('--spec-min-p'), false);
   // Legacy never gets MTP, even when asked.
   const legacyPaths = qwen4Paths('/Users/giathinh');
   const legacyArgs = buildQwen4ServeArgs(legacyPaths, shards, { mtp: true });
@@ -219,7 +221,7 @@ test('qwen4 variant: fork command carries the variant env, a stays clean', () =>
   assert.match(b, /STRATA_METAL_F16=1/);
 });
 
-test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
+test('qwen4 context: long launches use spec 2, 32k keeps spec 6 + MTP gated at 0.4', () => {
   assert.equal(pickQwen4Context(undefined), 262144);
   assert.equal(pickQwen4Context('65536'), 65536);
   assert.equal(pickQwen4Context(131072), 131072);
@@ -228,7 +230,7 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(pickQwen4Context('1048576'), 1048576);
   assert.equal(pickQwen4Context('bogus'), 262144);
   assert.equal(pickQwen4Context(9999), 262144);
-  assert.equal(qwen4SpecForContext(32768, true), 3);
+  assert.equal(qwen4SpecForContext(32768, true), 6);
   assert.equal(qwen4SpecForContext(32768, false), 2);
   assert.equal(qwen4SpecForContext(65536, true), 2);
   assert.equal(qwen4SpecForContext(131072, true), 2);
@@ -239,7 +241,7 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.match(qwen4SpecLabel(262144, true), /spec 2 \(long context 256k\)/);
   assert.match(qwen4SpecLabel(524288, true), /spec 2 \(long context 512k\)/);
   assert.match(qwen4SpecLabel(1048576, true), /spec 2 \(long context 1M\)/);
-  assert.match(qwen4SpecLabel(32768, true), /spec 3 \+ MTP/);
+  assert.match(qwen4SpecLabel(32768, true), /spec 6 \+ MTP/);
   assert.equal(qwen4SpecLabel(32768, false), 'spec 2');
 
   const shards = [
@@ -253,7 +255,8 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(long[long.indexOf('--mtp') + 1], forkPaths.mtpDir);
   const short = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 32768 });
   assert.equal(short[short.indexOf('--max-context') + 1], '32768');
-  assert.equal(short[short.indexOf('--spec') + 1], '3');
+  assert.equal(short[short.indexOf('--spec') + 1], '6');
+  assert.equal(short[short.indexOf('--spec-min-p') + 1], '0.4');
   const defaulted = buildQwen4ServeArgs(forkPaths, shards, { mtp: true });
   assert.equal(defaulted[defaulted.indexOf('--max-context') + 1], '262144', 'no context chosen: the 256k default');
   assert.equal(defaulted[defaulted.indexOf('--spec') + 1], '2');
@@ -361,7 +364,7 @@ test('qwen4 speed tips: only untried levers, keyed to the actual setup', () => {
     envOverrides: { arenaGb: '6.5' },
   });
   const ids = forkTips.map((t) => t.id);
-  assert.ok(ids.includes('spec-min-p'));
+  assert.equal(ids.includes('spec-min-p'), false);
   assert.ok(ids.includes('mtp-off'));
   assert.ok(ids.includes('learned-profile-missing'));
   assert.ok(ids.includes('arena-long-context'));

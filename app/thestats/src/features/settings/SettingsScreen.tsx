@@ -17,7 +17,7 @@ import type { Theme } from '../../core/types';
 const ENGINE_PRESENTATION: Record<string, { blurb: string; supports: string[] }> = {
   fork: {
     blurb: 'The tuned build: Metal streaming with host-dense/head skip gates, learned-profile prefetch, experts-copy sidecar reads, and the MTP drafter. Fastest measured engine on this Mac.',
-    supports: ['Metal · q4_lite', 'MTP drafter', 'Spec 3 + 2', 'Learned profile', 'Experts copy'],
+    supports: ['Metal · q4_lite', 'MTP drafter', 'Spec 6 + 2', 'Learned profile', 'Experts copy'],
   },
   legacy: {
     blurb: 'The original in-repo q4_lite Metal build. No MTP drafter; kept as the reliable fallback when the fork binary is missing.',

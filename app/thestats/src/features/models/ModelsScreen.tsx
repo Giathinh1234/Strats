@@ -360,7 +360,7 @@ export function ModelsScreen() {
                         ? '256k launches with spec 2 (the model supports up to 1M). The KV cache is big at this size — expect slower decode and high memory use.'
                         : qwen4Context > 32768
                           ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
-                          : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
+                          : '32k uses spec 6 + MTP with a 0.4 draft gate — 21.4 tok/s fresh, 19.7 tok/s with 10k loaded (measured).'}
                     </p>
                   )}
                 </>

@@ -13,7 +13,8 @@ import { get, send } from './client';
 export type Qwen4Variant = 'a' | 'control' | 'b';
 
 /** Launch context sizes. Above 32k the host launches spec 2 (measured
- *  faster at 50k tokens); 32k keeps spec 3 + MTP. */
+ *  faster at 50k tokens); 32k uses a spec 6 + MTP window gated at
+ *  --spec-min-p 0.4 (21.4 tok/s fresh, 19.7 tok/s with 10k loaded). */
 export type Qwen4Context = 32768 | 65536 | 131072 | 262144 | 524288 | 1048576;
 
 /** Metal int8 KV, measured. */
