@@ -102,7 +102,7 @@ import { findControl, createControl, componentsDirectory } from './control-runti
 import { listEngines, changeEngine } from './engine-library.mjs';
 import { forbidden as acquisitionForbidden } from './acquisition.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { nativeGateway } from './native-gateway.mjs';
+import { nativeGateway, autoLoadModel } from './native-gateway.mjs';
 import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
@@ -2950,21 +2950,91 @@ async function openai(req, res, path, method, via) {
   }
 }
 
+/* Qwen4 serves API chat through its resident stdio engine (launchQwen4/streamQwen4Chat), not the
+   native HTTP gateway: its Control entry is a different file layout, and the fork engine speaks
+   GEN on pipes. First API use launches it (the GUI's /launch), then completions stream from it. */
+const QWEN4_API_MODEL='qwen4-35b-a3b-compact';
+async function qwen4ModelEntry(){
+  try{const st=await qwen4Status({mode:machineGuard.snapshot().mode});if(!st?.present)return null;
+    return {id:QWEN4_API_MODEL,object:'model',owned_by:'strata',status:{value:st.running?'loaded':'available'},meta:{label:'Qwen4 35B A3B',context:st.contextMax??262144,loaded:!!st.running}};
+  }catch{return null;}
+}
+function qwen4TextContent(content){
+  if(typeof content==='string')return content;
+  if(Array.isArray(content))return content.map(c=>typeof c==='string'?c:(c.text??c.content??'')).join(' ');
+  return '';
+}
+async function serveQwen4Api(req,res,path,body){
+  const anthropic=path==='/v1/messages';
+  const messages=anthropic?[...(body.system?[{role:'system',content:body.system}]:[]),...(body.messages??[])]:[...(body.messages??[])];
+  const clean=messages.map(m=>({role:m.role,content:qwen4TextContent(m.content)})).filter(m=>m.content);
+  if(!clean.length)return error(res,400,'No user message found');
+  const modelId=QWEN4_API_MODEL;
+  const maxNew=Math.min(32768,Math.max(1,Number(body.max_tokens??body.max_completion_tokens)||1024));
+  const wantsStream=body.stream===true;
+  const started=Date.now();
+  const controller=new AbortController();
+  res.on('close',()=>controller.abort());
+  const entry=serving.open({client:clientName(req),endpoint:path.slice(3),model:modelId,cancel:()=>controller.abort()});
+  try{await launchQwen4({mode:machineGuard.snapshot().mode});}
+  catch(err){serving.finish(entry.id,{durationMs:Date.now()-started,error:err.message});return error(res,503,err.message);}
+  const id=uid('chatcmpl'),created=Math.floor(Date.now()/1000);
+  if(!wantsStream){
+    try{
+      const text=await streamQwen4Chat({messages:clean,maxNew,signal:controller.signal});
+      serving.finish(entry.id,{durationMs:Date.now()-started,usageSource:'unavailable'});
+      return anthropic?json(res,200,{id,type:'message',role:'assistant',model:modelId,content:[{type:'text',text}],stop_reason:'end_turn',usage:{input_tokens:null,output_tokens:null}})
+        :json(res,200,{id,object:'chat.completion',created,model:modelId,choices:[{index:0,message:{role:'assistant',content:text},finish_reason:'stop'}],usage:{prompt_tokens:null,completion_tokens:null,total_tokens:null}});
+    }catch(err){serving.finish(entry.id,{durationMs:Date.now()-started,error:err.message});return res.headersSent?res.end():error(res,503,err.message);}
+  }
+  if(anthropic){res.writeHead(200,{'content-type':'text/event-stream'});res.write(`event: message_start\ndata: ${JSON.stringify({type:'message_start',message:{id,type:'message',role:'assistant',model:modelId,content:[]}})}\n\n`);}
+  else{res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache',connection:'keep-alive'});res.write(`data: ${JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta:{role:'assistant'},finish_reason:null}]})}\n\n`);}
+  try{
+    await streamQwen4Chat({messages:clean,maxNew,signal:controller.signal,onDelta:(t)=>{
+      if(res.writableEnded)return;
+      if(anthropic)res.write(`event: content_block_delta\ndata: ${JSON.stringify({type:'content_block_delta',index:0,delta:{type:'text_delta',text:t}})}\n\n`);
+      else res.write(`data: ${JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta:{content:t},finish_reason:null}]})}\n\n`);
+    }});
+    serving.finish(entry.id,{durationMs:Date.now()-started,usageSource:'unavailable'});
+  }catch(err){
+    serving.finish(entry.id,{durationMs:Date.now()-started,error:err.message});
+    if(!res.writableEnded){try{res.write(anthropic?`event: error\ndata: ${JSON.stringify({type:'error',error:{type:'api_error',message:err.message}})}\n\n`:`data: ${JSON.stringify({error:{message:err.message,type:'server_error'}})}\n\n`);}catch{}}
+  }
+  if(!res.writableEnded){
+    if(anthropic){res.write(`event: message_stop\ndata: ${JSON.stringify({type:'message_stop'})}\n\n`);res.end();}
+    else{res.write(`data: ${JSON.stringify({id,object:'chat.completion.chunk',created,model:modelId,choices:[{index:0,delta:{},finish_reason:'stop'}]})}\n\n`);res.write('data: [DONE]\n\n');res.end();}
+  }
+}
+
 async function routeInference(req, res, path, method, via) {
+  let prefetchedBody;
+  if(method==='POST'&&['/v1/chat/completions','/v1/messages','/v1/responses'].includes(path)){
+    if(store.get().serving?.pauseServing)return error(res,503,'New API requests are paused.');
+    prefetchedBody=await readBody(req,12*1024*1024);
+    /* Qwen4 answers through its own resident engine, not the native gateway (see serveQwen4Api). */
+    if(path!=='/v1/responses'&&isQwen4Instance({model:prefetchedBody?.model}))return serveQwen4Api(req,res,path,prefetchedBody);
+    /* First use from an API client (OpenCode): load the named model instead of answering "not loaded". */
+    try{await autoLoadModel(native,prefetchedBody?.model);}catch(err){return error(res,503,err.message);}
+    if(native.state().instances.length){
+      if(path==='/v1/responses'&&!native.state().capabilities.responses)return error(res,501,'Update the native Strata installation to use the Responses API.');
+      return nativeGateway({req,res,path,body:prefetchedBody,control:native,serving,mcpAllowed:model=>serving.mcpToolsAllowed(req,via,model)});
+    }
+  }
   if(native.state().instances.length){
-    if(path==='/v1/models'&&method==='GET')return json(res,200,{object:'list',data:nativeModelEntries(native.state().instances)});
-    if(method==='POST'&&['/v1/chat/completions','/v1/messages','/v1/responses'].includes(path)){if(store.get().serving?.pauseServing)return error(res,503,'New API requests are paused.');if(path==='/v1/responses'&&!native.state().capabilities.responses)return error(res,501,'Update the native Strata installation to use the Responses API.');return nativeGateway({req,res,path,body:await readBody(req,12*1024*1024),control:native,serving,mcpAllowed:model=>serving.mcpToolsAllowed(req,via,model)});}
+    if(path==='/v1/models'&&method==='GET'){const data=nativeModelEntries(native.state().instances);const q4=await qwen4ModelEntry();if(q4&&!data.some(i=>i.id===q4.id))data.push(q4);return json(res,200,{object:'list',data});}
   }
   if(path==='/v1/responses'&&method==='POST')return error(res,503,'Load a native Strata model to use the Responses API.');
 
   if (path === '/v1/models' && method === 'GET') {
     const runtime=runtimeState();
-    return json(res,200,{object:'list',data:runtime.instances.map(i=>({id:i.apiModelId,object:'model',created:Math.floor(new Date(i.loadedAt).getTime()/1000),owned_by:'strata',meta:{label:i.family,context:i.memory.context,instanceId:i.id,gpuIds:i.gpuIds,mode:runtime.mode}}))});
+    const data=runtime.instances.map(i=>({id:i.apiModelId,object:'model',created:Math.floor(new Date(i.loadedAt).getTime()/1000),owned_by:'strata',meta:{label:i.family,context:i.memory.context,instanceId:i.id,gpuIds:i.gpuIds,mode:runtime.mode}}));
+    const q4=await qwen4ModelEntry();if(q4&&!data.some(i=>i.id===q4.id))data.push(q4);
+    return json(res,200,{object:'list',data});
   }
 
   if ((path === '/v1/chat/completions' || path === '/v1/messages') && method === 'POST') {
     if (store.get().serving?.pauseServing) return error(res, 503, 'New API requests are paused. Resume them in Serving.');
-    const body = await readBody(req);
+    const body = prefetchedBody ?? await readBody(req);
     const client = clientName(req);
     const anthropic = path === '/v1/messages';
     // An API client can say which workspace it is acting for; without it, a

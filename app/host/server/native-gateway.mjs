@@ -8,6 +8,50 @@ export function unknownModelMessage(error,asked,control){
  if(ids.length<2||typeof asked!=='string'||!asked||error.message!=='Choose a loaded model ID.')return error.message;
  return `The model "${asked.slice(0,80)}" is not loaded. Loaded models: ${ids.join(', ')}. Use one of these names as "model".`;
 }
+/* Auto-load on first API use: an OpenAI-compatible client (OpenCode) names an installed model
+   that is not loaded yet. Start it here and wait for ready, instead of answering "not loaded"
+   and leaving the person to load it in the app first. Unknown names (another app's placeholder)
+   return null and keep the gateway/runtime fallback. One load per model at a time: concurrent
+   first requests share it. A load that stops answers with the load's own sentence. */
+const autoLoads=new WeakMap();
+export async function autoLoadModel(control,modelId,{timeoutMs=600000,pollMs=500}={}){
+ if(typeof modelId!=='string'||!modelId)return null;
+ try{return control.resolveInstance(modelId);}catch{}
+ const findCandidate=()=>{
+  let state={};try{state=control.state?.()??{};}catch{}
+  const installed=(state.installed?.models??[]).find(i=>i?.model===modelId||i?.id===modelId);
+  if(installed)return installed.model??installed.id;
+  const sizes=(state.catalog?.families??[]).flatMap(f=>f.sizes??[]);
+  const sized=sizes.find(s=>s?.model===modelId||s?.id===modelId);
+  return sized?(sized.model??sized.id):null;
+ };
+ let candidate=findCandidate();
+ if(!candidate){try{await control.refresh?.(true);}catch{}candidate=findCandidate();}
+ if(!candidate)return null;
+ let pending=autoLoads.get(control);if(!pending){pending=new Map();autoLoads.set(control,pending);}
+ if(!pending.has(candidate)){
+  const alreadyLoading=()=>{try{return (control.state?.().instances??[]).some(i=>i.model===candidate&&i.status==='loading');}catch{return false;}};
+  const load=alreadyLoading()?null:control;
+  const p=(async()=>{
+   if(load)control.operation('load',{model:candidate});
+   const deadline=Date.now()+timeoutMs;
+   for(;;){
+    const state=control.state?.()??{};
+    const inst=(state.instances??[]).find(i=>i.model===candidate);
+    if(inst?.status==='ready'){try{return control.resolveInstance(inst.id);}catch{return inst;}}
+    if(inst?.status==='error')throw new Error(inst.error||`The model ${candidate} failed to load.`);
+    const job=(state.jobs??[]).filter(j=>j.kind==='load'&&j.model===candidate).at(-1);
+    if(job?.state==='error')throw new Error(job.error||job.summary||`Loading ${candidate} failed.`);
+    if(Date.now()>=deadline)throw new Error(`Loading ${candidate} timed out. Open The Strats, Models screen, to check on it.`);
+    await new Promise(resolve=>setTimeout(resolve,pollMs));
+   }
+  })();
+  pending.set(candidate,p);
+  const cleanup=()=>{if(pending.get(candidate)===p)pending.delete(candidate);};
+  p.then(cleanup,cleanup);
+ }
+ return pending.get(candidate);
+}
 /* #5661: mcpAllowed(model) says whether this request may use the model's MCP tools (serving.mjs mcpToolsAllowed); without it they stay off. */
 export async function nativeGateway({req,res,path,body,control,serving,fetcher=fetch,mcpAllowed=()=>false}){
  let instance;try{instance=control.resolveInstance(body.model);}catch(e){/* #5312: an Anthropic client sends a model name of its own (Claude Desktop: claude-5-5-sonnet) and cannot change it: with exactly one model loaded the route answers with it.
