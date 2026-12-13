@@ -14,6 +14,21 @@ import { useTelemetry } from '../../core/telemetry';
 import { linkOpenCode, opencodeStatus, qwen4Status, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus, type Qwen4Status } from '../../core/host';
 import type { Theme } from '../../core/types';
 
+const ENGINE_PRESENTATION: Record<string, { blurb: string; supports: string[] }> = {
+  fork: {
+    blurb: 'The tuned build: Metal streaming with host-dense/head skip gates, learned-profile prefetch, experts-copy sidecar reads, and the MTP drafter. Fastest measured engine on this Mac.',
+    supports: ['Metal · q4_lite', 'MTP drafter', 'Spec 3 + 2', 'Learned profile', 'Experts copy'],
+  },
+  legacy: {
+    blurb: 'The original in-repo q4_lite Metal build. No MTP drafter; kept as the reliable fallback when the fork binary is missing.',
+    supports: ['Metal · q4_lite', 'Spec 2'],
+  },
+  'repo-metal': {
+    blurb: "Built from this repo's engine/ tree (build-metal-q4lite). Same family as Legacy; useful when comparing a fresh repo build against the fork.",
+    supports: ['Metal · q4_lite'],
+  },
+};
+
 export function SettingsScreen() {
   const { settings, updateSettings, setTheme, consent, setConsent, openThermal, toast } = useApp();
   const { thermal, readDie, readingDie } = useTelemetry();
@@ -61,6 +76,12 @@ export function SettingsScreen() {
     void qwen4Status().then((s) => { if (!cancelled) setEngineStatus(s); });
     return () => { cancelled = true; };
   }, []);
+
+  const [selectedEngineId, setSelectedEngineId] = useState<string | null>(null);
+  const selectedEngine = engineStatus?.engines?.find((e) => e.id === selectedEngineId)
+    ?? engineStatus?.engines?.find((e) => e.active)
+    ?? engineStatus?.engines?.[0]
+    ?? null;
 
   const linkOpenCodeNow = async () => {
     setOcBusy(true);
@@ -261,24 +282,40 @@ export function SettingsScreen() {
               {engineStatus.enginePath ? <p className="fine"><code>{engineStatus.enginePath}</code></p> : null}
               {engineStatus.engines?.length ? (
                 <>
-                  <p className="fine"><strong>Installed on this Mac</strong></p>
-                  {engineStatus.engines.map((e) => (
-                    <div key={e.id}>
-                      <div className="settings-row">
-                        <div>
-                          <strong>{e.label}</strong>
-                          <span>{e.exists ? `${fmt((e.sizeBytes ?? 0) / 1048576, 1)} MB · built ${e.modifiedAt?.slice(0, 10) ?? '?'} · sha256 ${e.sha256 ?? '?'}…` : 'Not built on this Mac'}</span>
-                        </div>
-                        {e.active ? <Badge tone="accent" dot>in use</Badge> : <Badge tone="muted">standby</Badge>}
+                  <p className="fine"><strong>Installed on this Mac</strong> — pick one to inspect. The host launches the fork automatically when present.</p>
+                  <div className="engine-picker" role="listbox" aria-label="Installed engines">
+                    {engineStatus.engines.map((e) => {
+                      const selected = selectedEngine?.id === e.id;
+                      return (
+                        <button
+                          key={e.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          className={`engine-option${selected ? ' is-selected' : ''}`}
+                          onClick={() => setSelectedEngineId(e.id)}
+                        >
+                          <span className="engine-option__icon"><Icon name="cpu" size={17} /></span>
+                          <span className="engine-option__main">
+                            <strong>{e.label}</strong>
+                            <span>{e.exists ? `${fmt((e.sizeBytes ?? 0) / 1048576, 1)} MB · built ${e.modifiedAt?.slice(0, 10) ?? '?'}${e.stale ? ' · rebuild available' : ''}` : 'Not built on this Mac'}</span>
+                          </span>
+                          {selected ? <span className="engine-option__check"><Icon name="check" size={15} /></span> : e.active ? <Badge tone="accent">in use</Badge> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {selectedEngine ? (
+                    <div className="engine-detail">
+                      <p>{ENGINE_PRESENTATION[selectedEngine.id]?.blurb ?? ''}</p>
+                      <div className="engine-chips">
+                        {selectedEngine.active ? <Badge tone="accent" dot>in use</Badge> : <Badge tone="muted">standby</Badge>}
+                        {(ENGINE_PRESENTATION[selectedEngine.id]?.supports ?? []).map((s) => <Badge key={s} tone="muted">{s}</Badge>)}
                       </div>
-                      <p className="fine">
-                        <code>{e.path}</code>
-                        {e.source ? ` · source ${e.source.hash} (${e.source.date})${e.source.dirty ? ' · uncommitted engine changes' : ''}` : e.repoDir === null ? ' · standalone tree, no git — the build date + hash above are its version' : ''}
-                        {e.stale ? ' · source is newer than this binary — a rebuild is available' : ''}
-                        {e.source?.subject ? ` · “${e.source.subject}”` : ''}
-                      </p>
+                      <p className="fine"><code>{selectedEngine.path}</code></p>
+                      <p className="fine">sha256 {selectedEngine.sha256 ?? '?'}…{selectedEngine.source ? ` · source ${selectedEngine.source.hash} (${selectedEngine.source.date})${selectedEngine.source.dirty ? ' · uncommitted engine changes' : ''}${selectedEngine.source.subject ? ` · “${selectedEngine.source.subject}”` : ''}` : selectedEngine.repoDir === null ? ' · standalone tree, no git — the build date + hash are its version' : ''}{selectedEngine.stale ? ' · source is newer than this binary — a rebuild is available' : ''}</p>
                     </div>
-                  ))}
+                  ) : null}
                 </>
               ) : null}
               {engineStatus.speedTips?.length ? (
