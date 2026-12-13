@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
-import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4ContextRisk, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
 import { Card, CardHead } from '../../ui/Card';
 import { Field, Select } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
+import { Modal } from '../../ui/Modal';
 import { Progress } from '../../ui/Progress';
 import { Segmented } from '../../ui/Segmented';
 import { MachineModeControl } from '../machineguard/MachineModeControl';
@@ -101,6 +102,8 @@ export function ModelsScreen() {
   const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(262144);
   const [stoppingQwen4, setStoppingQwen4] = useState(false);
   const [launchingQwen4, setLaunchingQwen4] = useState(false);
+  const [confirmRiskyLaunch, setConfirmRiskyLaunch] = useState(false);
+  const riskyContext = qwen4ContextRisk(qwen4Context);
   const { guard, setGuard } = useMachineGuardState();
   const [context, setContext] = useState('262144');
 
@@ -154,6 +157,7 @@ export function ModelsScreen() {
 
   const launchQwen4Engine = async () => {
     if (qwen4?.running || launchingQwen4) return;
+    setConfirmRiskyLaunch(false);
     setLaunchingQwen4(true);
     try {
       const launched = await launchQwen4(qwen4Variant, qwen4Context);
@@ -169,6 +173,17 @@ export function ModelsScreen() {
     } finally {
       setLaunchingQwen4(false);
     }
+  };
+
+  const requestQwen4Launch = () => {
+    if (qwen4?.running || launchingQwen4) return;
+    // 512k/1M are real sizes but heavy enough to kill the engine or the
+    // machine's comfort: show the cost and require an explicit yes.
+    if (riskyContext) {
+      setConfirmRiskyLaunch(true);
+      return;
+    }
+    void launchQwen4Engine();
   };
 
   const stopQwen4Engine = async () => {
@@ -323,27 +338,38 @@ export function ModelsScreen() {
                     ariaLabel="Qwen4 launch context"
                     value={String(qwen4Context)}
                     onChange={(value) => setQwen4Context(Number(value) as Qwen4Context)}
+                    wrap
                     options={[
                       { value: '32768', label: '32k' },
                       { value: '65536', label: '64k' },
                       { value: '131072', label: '128k' },
                       { value: '262144', label: '256k' },
+                      { value: '524288', label: '512k ⚠' },
+                      { value: '1048576', label: '1M ⚠' },
                     ]}
                   />
-                  <p className="small muted">
-                    {qwen4Context >= 262144
-                      ? '256k launches with spec 2 (the model supports up to 1M). The KV cache is big at this size — expect slower decode and high memory use.'
-                      : qwen4Context > 32768
-                        ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
-                        : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
-                  </p>
+                  {riskyContext ? (
+                    <p className="notice notice--warn" role="status">
+                      <strong>{riskyContext.label}.</strong> {riskyContext.detail}{' '}
+                      The model supports this size, but this 16 GB Mac does not have the memory to run it comfortably.
+                      You will be asked to confirm before launch.
+                    </p>
+                  ) : (
+                    <p className="small muted">
+                      {qwen4Context >= 262144
+                        ? '256k launches with spec 2 (the model supports up to 1M). The KV cache is big at this size — expect slower decode and high memory use.'
+                        : qwen4Context > 32768
+                          ? 'Long context launches with spec 2 — measured +9% at 50k tokens (11.4 vs 10.48 tok/s); heavier footprint, expect roughly 11 tok/s there.'
+                          : '32k keeps spec 3 + MTP, the fastest measured setup at this size.'}
+                    </p>
+                  )}
                 </>
               )}
               <div className="model-card__actions">
                 {qwen4.running ? (
                   <Button variant="ghost" size="sm" icon="stop" loading={stoppingQwen4} onClick={() => void stopQwen4Engine()}>Stop engine</Button>
                 ) : (
-                  <Button variant="primary" size="sm" icon="play" loading={launchingQwen4} onClick={() => void launchQwen4Engine()}>Launch Qwen4</Button>
+                  <Button variant="primary" size="sm" icon="play" loading={launchingQwen4} onClick={requestQwen4Launch}>Launch Qwen4</Button>
                 )}
                 <Button variant="ghost" size="sm" icon="copy" onClick={() => void copyQwen4Command()}>Copy run command</Button>
               </div>
@@ -439,6 +465,25 @@ export function ModelsScreen() {
         <CardHead title="Memory selector" hint="The process cap the next model load will plan against" icon={<Icon name="memory" size={18} />} />
         <CapControl />
       </Card>
+
+      <Modal
+        open={confirmRiskyLaunch && riskyContext != null}
+        tone="warn"
+        title={riskyContext?.label ?? 'Launch warning'}
+        onClose={() => setConfirmRiskyLaunch(false)}
+        actions={(
+          <>
+            <Button variant="ghost" onClick={() => setConfirmRiskyLaunch(false)}>Cancel</Button>
+            <Button variant="danger" icon="alert" onClick={() => void launchQwen4Engine()}>Launch anyway</Button>
+          </>
+        )}
+      >
+        <p>{riskyContext?.detail}</p>
+        <p className="fine">
+          {tok(qwen4Context)} context · int8 KV about {fmt(riskyContext?.kvGb ?? 0, 1)} GB before weights and arena.
+          {' '}Swap pressure on this machine is the risk we care about most; if the engine is killed, nothing is damaged.
+        </p>
+      </Modal>
     </div>
   );
 }

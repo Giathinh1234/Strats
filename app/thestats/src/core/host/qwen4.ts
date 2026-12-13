@@ -14,7 +14,45 @@ export type Qwen4Variant = 'a' | 'control' | 'b';
 
 /** Launch context sizes. Above 32k the host launches spec 2 (measured
  *  faster at 50k tokens); 32k keeps spec 3 + MTP. */
-export type Qwen4Context = 32768 | 65536 | 131072 | 262144;
+export type Qwen4Context = 32768 | 65536 | 131072 | 262144 | 524288 | 1048576;
+
+/** Metal int8 KV, measured. */
+const QWEN4_KV_BYTES_PER_TOKEN = 10560;
+
+export interface Qwen4ContextRisk {
+  level: 'heavy' | 'extreme';
+  context: number;
+  kvGb: number;
+  label: string;
+  detail: string;
+}
+
+/**
+ * Same rule the host applies before launch (server/qwen4-status.mjs is the
+ * source of truth and is unit-tested): 512k and 1M are valid model sizes but
+ * the KV cache alone is ~5.2 / ~10.3 GB. Computed here too so the warning
+ * appears the moment the choice is made, not after the status round-trip.
+ */
+export function qwen4ContextRisk(context: number): Qwen4ContextRisk | null {
+  if (!Number.isFinite(context) || context < 524288) return null;
+  const kvGb = (context * QWEN4_KV_BYTES_PER_TOKEN) / 1073741824;
+  if (context >= 1048576) {
+    return {
+      level: 'extreme',
+      context,
+      kvGb,
+      label: '1M context — extreme',
+      detail: `The int8 KV cache alone is about ${kvGb.toFixed(1)} GB, leaving less than the arena plan needs. The engine will almost certainly fail to allocate or be killed. Expect a failed launch, or heavy swap if it starts.`,
+    };
+  }
+  return {
+    level: 'heavy',
+    context,
+    kvGb,
+    label: '512k context — slow and dangerous',
+    detail: `The int8 KV cache alone is about ${kvGb.toFixed(1)} GB at launch. Expect swap pressure, much slower decode, and a real chance the engine is killed.`,
+  };
+}
 
 /** One engine binary installed on this Mac (host inventory). `stale` when
  *  the binary predates its repo's latest engine-source commit. */
@@ -60,6 +98,7 @@ export interface Qwen4Status {
   engines?: Qwen4EngineInfo[];
   learnedProfile?: { path: string; exists: boolean; sizeBytes: number | null; modifiedAt: string | null };
   speedTips?: Qwen4SpeedTip[];
+  contextRisk?: Qwen4ContextRisk | null;
 }
 
 /** `null` when the host is offline or the status read fails. */

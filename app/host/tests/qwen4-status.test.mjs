@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Context, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4SpecForContext, qwen4SpecLabel, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process, qwen4EngineCandidates, qwen4EngineInventory, qwen4SpeedTips } from '../server/qwen4-status.mjs';
+import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Context, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4SpecForContext, qwen4SpecLabel, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process, qwen4EngineCandidates, qwen4EngineInventory, qwen4SpeedTips, qwen4ContextRisk } from '../server/qwen4-status.mjs';
 
 test('qwen4 status: process parser finds only the custom engine', () => {
   const ps = [
@@ -222,6 +222,8 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(pickQwen4Context('65536'), 65536);
   assert.equal(pickQwen4Context(131072), 131072);
   assert.equal(pickQwen4Context(262144), 262144);
+  assert.equal(pickQwen4Context(524288), 524288);
+  assert.equal(pickQwen4Context('1048576'), 1048576);
   assert.equal(pickQwen4Context('bogus'), 262144);
   assert.equal(pickQwen4Context(9999), 262144);
   assert.equal(qwen4SpecForContext(32768, true), 3);
@@ -229,8 +231,12 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   assert.equal(qwen4SpecForContext(65536, true), 2);
   assert.equal(qwen4SpecForContext(131072, true), 2);
   assert.equal(qwen4SpecForContext(262144, true), 2);
+  assert.equal(qwen4SpecForContext(524288, true), 2);
+  assert.equal(qwen4SpecForContext(1048576, true), 2);
   assert.match(qwen4SpecLabel(65536, true), /spec 2 \(long context 64k\)/);
   assert.match(qwen4SpecLabel(262144, true), /spec 2 \(long context 256k\)/);
+  assert.match(qwen4SpecLabel(524288, true), /spec 2 \(long context 512k\)/);
+  assert.match(qwen4SpecLabel(1048576, true), /spec 2 \(long context 1M\)/);
   assert.match(qwen4SpecLabel(32768, true), /spec 3 \+ MTP/);
   assert.equal(qwen4SpecLabel(32768, false), 'spec 2');
 
@@ -255,6 +261,47 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   const widest = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 262144 });
   assert.equal(widest[widest.indexOf('--max-context') + 1], '262144');
   assert.equal(widest[widest.indexOf('--spec') + 1], '2');
+  const huge = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 1048576 });
+  assert.equal(huge[huge.indexOf('--max-context') + 1], '1048576');
+  assert.equal(huge[huge.indexOf('--spec') + 1], '2');
+});
+
+test('qwen4 context risk: 256k is plain, 512k is heavy, 1M is extreme', () => {
+  assert.equal(qwen4ContextRisk(32768), null);
+  assert.equal(qwen4ContextRisk(131072), null);
+  assert.equal(qwen4ContextRisk(262144), null);
+  assert.equal(qwen4ContextRisk('bogus'), null, 'unknown falls back to the safe default');
+
+  const heavy = qwen4ContextRisk(524288);
+  assert.equal(heavy.level, 'heavy');
+  assert.equal(heavy.context, 524288);
+  assert.ok(heavy.kvGb > 5 && heavy.kvGb < 5.5, `KV ~5.2 GB, got ${heavy.kvGb}`);
+  assert.match(heavy.label, /512k/);
+  assert.match(heavy.label, /dangerous/i);
+  assert.match(heavy.detail, /slow/i);
+
+  const extreme = qwen4ContextRisk(1048576);
+  assert.equal(extreme.level, 'extreme');
+  assert.ok(extreme.kvGb > 10 && extreme.kvGb < 11, `KV ~10.3 GB, got ${extreme.kvGb}`);
+  assert.match(extreme.label, /1M/);
+  assert.match(extreme.detail, /fail/i);
+
+  // The Settings speed tips surface the same warning for the launch context.
+  const tips = qwen4SpeedTips({
+    engineId: 'fork', mtp: true, contextMax: 1048576,
+    plan: { mode: 'normal', arenaGb: 3.0 },
+    learnedProfile: { exists: true, modifiedAt: '2026-12-12T00:00:00.000Z' },
+    envOverrides: {},
+  });
+  const danger = tips.find((t) => t.id === 'context-danger');
+  assert.ok(danger);
+  assert.match(danger.detail, /KV/);
+  assert.equal(qwen4SpeedTips({
+    engineId: 'fork', mtp: true, contextMax: 262144,
+    plan: { mode: 'normal', arenaGb: 3.0 },
+    learnedProfile: { exists: true, modifiedAt: '2026-12-12T00:00:00.000Z' },
+    envOverrides: {},
+  }).some((t) => t.id === 'context-danger'), false);
 });
 
 test('qwen4 engines: candidates cover fork, legacy and the repo metal build', () => {

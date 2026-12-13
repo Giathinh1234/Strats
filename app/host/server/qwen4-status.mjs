@@ -132,11 +132,46 @@ export function qwen4VariantLabel(variant) {
  * (256k is the app default now; the KV cost is the user's call).
  * Pure, for tests.
  */
-export const QWEN4_CONTEXTS = [32768, 65536, 131072, 262144];
+export const QWEN4_CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576];
 
 export function pickQwen4Context(choice) {
   const n = Number(choice);
   return QWEN4_CONTEXTS.includes(n) ? n : 262144;
+}
+
+/** Metal int8 KV: 10,560 bytes per token (measured). */
+export const QWEN4_KV_BYTES_PER_TOKEN = 10560;
+
+/**
+ * Honest risk for very long contexts. 512k and 1M are real model sizes
+ * (the GGUF declares 1,048,576) and the launch path supports them, but the
+ * Metal KV cache is ~5.2 GB at 512k and ~10.3 GB at 1M *before* weights,
+ * arena or workspace — on this 16 GB Mac 1M leaves less than the arena
+ * plan needs, so the engine is killed at first allocation. Callers show
+ * this before launch and require an explicit confirmation. Pure, for tests.
+ */
+export function qwen4ContextRisk(context) {
+  const ctx = pickQwen4Context(context);
+  const kvGb = (ctx * QWEN4_KV_BYTES_PER_TOKEN) / 1073741824;
+  if (ctx >= 1048576) {
+    return {
+      level: 'extreme',
+      context: ctx,
+      kvGb,
+      label: '1M context — extreme',
+      detail: `The int8 KV cache alone is about ${kvGb.toFixed(1)} GB, leaving far less than the arena plan needs before weights and workspace. The engine will almost certainly fail to allocate or be killed. Slow and dangerous: expect a failed launch, or heavy swap if it starts.`,
+    };
+  }
+  if (ctx >= 524288) {
+    return {
+      level: 'heavy',
+      context: ctx,
+      kvGb,
+      label: '512k context — slow and dangerous',
+      detail: `The int8 KV cache alone is about ${kvGb.toFixed(1)} GB at launch, plus weights, arena and workspace. On this 16 GB Mac expect swap pressure, much slower decode, and a real chance the engine is killed under memory pressure.`,
+    };
+  }
+  return null;
 }
 
 export function qwen4SpecForContext(context, useMtp) {
@@ -145,7 +180,8 @@ export function qwen4SpecForContext(context, useMtp) {
 
 export function qwen4SpecLabel(context, useMtp) {
   const ctx = pickQwen4Context(context);
-  if (ctx > 32768) return `spec 2 (long context ${Math.round(ctx / 1024)}k)`;
+  const size = ctx >= 1048576 ? '1M' : `${Math.round(ctx / 1024)}k`;
+  if (ctx > 32768) return `spec 2 (long context ${size})`;
   return useMtp ? 'spec 3 + MTP' : 'spec 2';
 }
 
@@ -324,6 +360,7 @@ export async function qwen4Status({ mode, engine, variant, context } = {}) {
     specLabel: qwen4SpecLabel(ctx, useMtp),
     command: buildQwen4Command(paths, shards, plan, { variant: v, context: ctx }),
     arenaPlan: plan,
+    contextRisk: qwen4ContextRisk(ctx),
     engines: await qwen4EngineInventoryCached(homedir(), paths.engine),
     learnedProfile,
     envOverrides,
@@ -480,6 +517,14 @@ export function qwen4SpeedTips({ engineId, mtp, contextMax, plan, learnedProfile
       id: 'env-arena-override',
       title: 'Host environment overrides the arena plan',
       detail: `STRATA_METAL_ARENA_GB=${envOverrides.arenaGb} is set on the host process and wins over the mode plan when the engine launches.`,
+    });
+  }
+  const ctxRisk = plan ? qwen4ContextRisk(contextMax) : null;
+  if (ctxRisk) {
+    tips.push({
+      id: 'context-danger',
+      title: ctxRisk.label,
+      detail: ctxRisk.detail,
     });
   }
   return tips;
