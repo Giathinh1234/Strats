@@ -180,7 +180,11 @@ function pickShards(shards) {
  * on its own sweet spot instead of one machine's constants:
  *   sport       arena = clamp(RAM-8, 5, 12)  (bigger arena, low keep-free)
  *   performance arena = clamp(RAM-9, 4, 9)   (measured sweet spot)
- *   normal      arena = clamp(RAM-13, 3, 6)  (planned fits the ~RAM-8 cap)
+ *   normal      arena = clamp(RAM-13, 3, 6)  (planned fits the ~RAM-8 cap;
+ *                 a 2026-12-13 raise to RAM-10 was reverted same-day: at the
+ *                 262k-context default the engine's planned footprint
+ *                 (arena + ~7.3 GB held incl. KV) exceeded its cap and the
+ *                 process was killed during arena fill)
  * keep-free is derived so planned stays inside RAM with headroom.
  * Pure (ramGb injectable), for tests.
  */
@@ -205,7 +209,7 @@ export function buildQwen4Command(paths, shards, plan = qwen4ArenaPlan(), { mtp,
     ? Object.entries(qwen4VariantEnv(variant)).map(([k, v]) => ` ${k}=${v}`).join('')
     : '';
   const forkEnv = paths.engineId === 'fork'
-    ? ` STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}${variantEnv}`
+    ? ` STRATA_METAL_STREAM=1 STRATA_FORK_SKIP_HOST_DENSE=1 STRATA_FORK_SKIP_HOST_HEAD=1 STRATA_METAL_PREFETCH2=0 STRATA_METAL_CLASS_WASTE=0.15 STRATA_METAL_IO_THREADS=4${existsSync(learnedProfilePath()) ? ` STRATA_METAL_EXPERT_PROFILE=${learnedProfilePath()}` : ''}${variantEnv}`
     : '';
   const mtpArgs = useMtp ? ` --mtp ${paths.mtpDir}` : '';
   const spec = String(qwen4SpecForContext(ctx, useMtp));
@@ -468,9 +472,14 @@ export async function launchQwen4({ mode, engine, variant, context } = {}) {
     env: {
       ...process.env,
       STRATA_METAL_PREFETCH: '6',
-      STRATA_METAL_KEEP_FREE_GB: Number(plan.keepFreeGb).toFixed(1),
-      STRATA_METAL_ARENA_GB: Number(plan.arenaGb).toFixed(1),
+      // Parent env wins over the mode plan for the two plan-derived numbers,
+      // so a host started with STRATA_METAL_ARENA_GB=… reproduces a benchmark
+      // stack instead of silently launching the plan (invalid values fall
+      // back to the plan).
+      STRATA_METAL_KEEP_FREE_GB: Number.isFinite(parseFloat(process.env.STRATA_METAL_KEEP_FREE_GB)) ? process.env.STRATA_METAL_KEEP_FREE_GB : Number(plan.keepFreeGb).toFixed(1),
+      STRATA_METAL_ARENA_GB: Number.isFinite(parseFloat(process.env.STRATA_METAL_ARENA_GB)) ? process.env.STRATA_METAL_ARENA_GB : Number(plan.arenaGb).toFixed(1),
       ...(paths.engineId === 'fork' ? {
+        STRATA_METAL_STREAM: '1',
         STRATA_FORK_SKIP_HOST_DENSE: '1',
         STRATA_FORK_SKIP_HOST_HEAD: '1',
         STRATA_METAL_PREFETCH2: '0',
@@ -756,20 +765,30 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal, to
   const emitDelta = (d) => { if (parser) parser.push(d); else if (!signal?.aborted) onDelta?.(d); };
 
   serveBusy = true;
-  const outIds = [];
   let prevText = '';
-  const collector = createQwen4Collector(async (id) => {
-    outIds.push(id);
+  // Incremental streaming decode: decode only newly arrived ids, batched
+  // through a serialized chain — never the whole prefix. (The previous
+  // decode-everything-per-token path was O(n^2) tokenizer RPC work stealing
+  // cores from the engine's I/O threads on long outputs.) Tokenizer decode
+  // is byte-concatenation, so a batch ending on a clean UTF-8 boundary is
+  // exactly the next slice of the full decode; a trailing U+FFFD means a
+  // multi-byte piece is split across tokens, so requeue and wait. The
+  // final full decode below stays authoritative for any held-back tail.
+  let decodeChain = Promise.resolve();
+  let pendingIds = [];
+  const collector = createQwen4Collector((id) => {
     if (id === IM_END || signal?.aborted) return;
-    try {
-      const text = await tok.decode(outIds.filter((x) => x !== IM_END));
-      if (text.endsWith('\uFFFD')) return; // split UTF-8 piece: wait for the next token
-      if (text.length > prevText.length) {
-        const d = text.slice(prevText.length);
-        prevText = text;
-        emitDelta(d);
-      }
-    } catch { /* streaming decode is best-effort; final decode below is authoritative */ }
+    pendingIds.push(id);
+    decodeChain = decodeChain.then(async () => {
+      if (!pendingIds.length) return;
+      const batch = pendingIds;
+      pendingIds = [];
+      try {
+        const text = await tok.decode([...batch]);
+        if (text.endsWith('\uFFFD')) { pendingIds = [...batch, ...pendingIds]; return; }
+        if (text) { prevText += text; emitDelta(text); }
+      } catch { pendingIds = [...batch, ...pendingIds]; /* best-effort; final decode below is authoritative */ }
+    });
   });
   serveCollector = collector;
   try {
