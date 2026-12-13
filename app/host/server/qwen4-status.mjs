@@ -63,8 +63,14 @@ export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = e
   for (const quant of order) {
     const s = sets[quant];
     // A pack with no shards beside it is not a launchable set: quality is
-    // moot when the model files are gone. Fall through to the other set.
-    if (exists(join(s.pack, 'index.txt')) && exists(s.shardsDir)) return { quant, ...s };
+    // moot when the model files are gone. Require a real shard file too so
+    // an empty/partial download dir can't be selected over a working set.
+    let hasShard = exists(s.shardsDir);
+    try {
+      const names = readdirSync(s.shardsDir);
+      hasShard = names.some((n) => n.includes('-00001-') && n.endsWith('.gguf'));
+    } catch { /* nonexistent/fake path (tests): fall back to dir-exists check */ }
+    if (exists(join(s.pack, 'index.txt')) && hasShard) return { quant, ...s };
   }
   const [first] = order;
   return { quant: first, ...sets[first] };
