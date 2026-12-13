@@ -45,6 +45,7 @@ export function pickQwen4Engine(home = homedir(), choice, exists = existsSync) {
   const c = String(choice || process.env.STRATS_QWEN4_ENGINE || 'auto').toLowerCase();
   if (c === 'legacy') return { id: 'legacy', engine: envPath || legacyDefault };
   if (c === 'fork') return { id: 'fork', engine: forkDefault };
+  if (c === 'repo-metal') return { id: 'repo-metal', engine: join(home, 'strata', 'engine', 'build-metal-q4lite', 'strata') };
   if (envPath) return { id: envPath.includes('engine-fork') ? 'fork' : 'legacy', engine: envPath };
   return exists(forkDefault) ? { id: 'fork', engine: forkDefault } : { id: 'legacy', engine: legacyDefault };
 }
@@ -58,10 +59,12 @@ export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = e
     q2k: { pack: join(docs, 'packs', 'qwen4-q2k'), shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL') },
     q4k: { pack: join(docs, 'packs', 'qwen4-q4k'), shardsDir: join(docs, 'qwen4-35b-a3b-q4k', 'UD-Q4_K_XL') },
   };
-  const order = engineId === 'fork' ? ['q4k', 'q2k'] : ['q2k', 'q4k'];
+  const order = engineId === 'fork' || engineId === 'repo-metal' ? ['q4k', 'q2k'] : ['q2k', 'q4k'];
   for (const quant of order) {
     const s = sets[quant];
-    if (exists(join(s.pack, 'index.txt'))) return { quant, ...s };
+    // A pack with no shards beside it is not a launchable set: quality is
+    // moot when the model files are gone. Fall through to the other set.
+    if (exists(join(s.pack, 'index.txt')) && exists(s.shardsDir)) return { quant, ...s };
   }
   const [first] = order;
   return { quant: first, ...sets[first] };

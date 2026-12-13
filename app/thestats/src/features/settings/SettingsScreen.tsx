@@ -11,7 +11,7 @@ import { MachineModeControl } from '../machineguard/MachineModeControl';
 import { CapControl } from '../machineguard/CapControl';
 import { useMachineGuardState } from '../machineguard/useMachineGuardState';
 import { useTelemetry } from '../../core/telemetry';
-import { linkOpenCode, opencodeStatus, qwen4Status, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus, type Qwen4Status } from '../../core/host';
+import { linkOpenCode, opencodeStatus, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus, type Qwen4EngineId, type Qwen4Status } from '../../core/host';
 import type { Theme } from '../../core/types';
 
 const ENGINE_PRESENTATION: Record<string, { blurb: string; supports: string[] }> = {
@@ -64,20 +64,34 @@ export function SettingsScreen() {
 
   const [engineStatus, setEngineStatus] = useState<Qwen4Status | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
+  const [engineLoading, setEngineLoading] = useState(true);
+  const [engineFailed, setEngineFailed] = useState(false);
+  const [selectedEngineId, setSelectedEngineId] = useState<string | null>(() => qwen4EngineChoice());
 
-  const refreshEngine = async () => {
-    setEngineBusy(true);
-    try { setEngineStatus(await qwen4Status()); }
-    finally { setEngineBusy(false); }
+  const loadEngine = async (choice: Qwen4EngineId | null, busy: boolean) => {
+    if (busy) setEngineBusy(true); else setEngineLoading(true);
+    try {
+      const status = await qwen4Status(undefined, undefined, choice ?? undefined);
+      setEngineStatus(status);
+      setEngineFailed(!status);
+    } finally {
+      setEngineLoading(false);
+      setEngineBusy(false);
+    }
+  };
+
+  const chooseEngine = (engine: Qwen4EngineId) => {
+    setSelectedEngineId(engine);
+    setQwen4EngineChoice(engine);
+    void loadEngine(engine, true);
   };
 
   useEffect(() => {
-    let cancelled = false;
-    void qwen4Status().then((s) => { if (!cancelled) setEngineStatus(s); });
-    return () => { cancelled = true; };
+    const choice = qwen4EngineChoice();
+    void loadEngine(choice, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const [selectedEngineId, setSelectedEngineId] = useState<string | null>(null);
   const selectedEngine = engineStatus?.engines?.find((e) => e.id === selectedEngineId)
     ?? engineStatus?.engines?.find((e) => e.active)
     ?? engineStatus?.engines?.[0]
@@ -261,9 +275,11 @@ export function SettingsScreen() {
             icon={<Icon name="cpu" size={18} />}
             action={engineStatus?.running
               ? <Badge tone="accent" dot>running</Badge>
-              : engineStatus
-                ? <Badge tone={engineStatus.present && engineStatus.engine ? 'info' : 'muted'} dot>{engineStatus.present && engineStatus.engine ? 'installed' : 'unavailable'}</Badge>
-                : <Badge tone="muted" dot>checking…</Badge>}
+              : engineLoading
+                ? <Badge tone="muted" dot>checking…</Badge>
+                : engineStatus
+                  ? <Badge tone={engineStatus.present && engineStatus.engine ? 'info' : 'muted'} dot>{engineStatus.present && engineStatus.engine ? 'installed' : 'unavailable'}</Badge>
+                  : <Badge tone="danger" dot>unavailable</Badge>}
           />
           {engineStatus ? (
             <>
@@ -282,7 +298,7 @@ export function SettingsScreen() {
               {engineStatus.enginePath ? <p className="fine"><code>{engineStatus.enginePath}</code></p> : null}
               {engineStatus.engines?.length ? (
                 <>
-                  <p className="fine"><strong>Installed on this Mac</strong> — pick one to inspect. The host launches the fork automatically when present.</p>
+                  <p className="fine"><strong>Installed on this Mac</strong> — the selected engine is the one Launch starts. While an engine is running, the choice applies from the next launch.</p>
                   <div className="engine-picker" role="listbox" aria-label="Installed engines">
                     {engineStatus.engines.map((e) => {
                       const selected = selectedEngine?.id === e.id;
@@ -292,15 +308,16 @@ export function SettingsScreen() {
                           type="button"
                           role="option"
                           aria-selected={selected}
+                          disabled={!e.exists}
                           className={`engine-option${selected ? ' is-selected' : ''}`}
-                          onClick={() => setSelectedEngineId(e.id)}
+                          onClick={() => { if (e.id === 'fork' || e.id === 'legacy' || e.id === 'repo-metal') chooseEngine(e.id); }}
                         >
                           <span className="engine-option__icon"><Icon name="cpu" size={17} /></span>
                           <span className="engine-option__main">
                             <strong>{e.label}</strong>
                             <span>{e.exists ? `${fmt((e.sizeBytes ?? 0) / 1048576, 1)} MB · built ${e.modifiedAt?.slice(0, 10) ?? '?'}${e.stale ? ' · rebuild available' : ''}` : 'Not built on this Mac'}</span>
                           </span>
-                          {selected ? <span className="engine-option__check"><Icon name="check" size={15} /></span> : e.active ? <Badge tone="accent">in use</Badge> : null}
+                          {selected ? <span className="engine-option__check"><Icon name="check" size={15} /></span> : e.id === engineStatus.engineId ? <Badge tone="accent">selected</Badge> : null}
                         </button>
                       );
                     })}
@@ -309,7 +326,7 @@ export function SettingsScreen() {
                     <div className="engine-detail">
                       <p>{ENGINE_PRESENTATION[selectedEngine.id]?.blurb ?? ''}</p>
                       <div className="engine-chips">
-                        {selectedEngine.active ? <Badge tone="accent" dot>in use</Badge> : <Badge tone="muted">standby</Badge>}
+                        {engineStatus.running && selectedEngine.active ? <Badge tone="accent" dot>in use</Badge> : <Badge tone="muted">next launch</Badge>}
                         {(ENGINE_PRESENTATION[selectedEngine.id]?.supports ?? []).map((s) => <Badge key={s} tone="muted">{s}</Badge>)}
                       </div>
                       <p className="fine"><code>{selectedEngine.path}</code></p>
@@ -327,13 +344,15 @@ export function SettingsScreen() {
                 </>
               ) : null}
             </>
+          ) : engineLoading ? (
+            <p className="fine">Reading engine status…</p>
           ) : (
-            <p className="fine">Could not read the engine status. The host may not be running.</p>
+            <p className="fine">{engineFailed ? 'Could not read the engine status. The host may not be running.' : 'No engine status yet.'}</p>
           )}
           <div className="row-actions">
-            <Button variant="secondary" icon="refresh" loading={engineBusy} onClick={() => void refreshEngine()}>Refresh engine status</Button>
+            <Button variant="secondary" icon="refresh" loading={engineBusy} onClick={() => void loadEngine(qwen4EngineChoice(), true)}>Refresh engine status</Button>
           </div>
-          <p className="fine">This is the standalone q4_lite Metal engine the host launches for Qwen4-35B-A3B — the same model served to OpenCode. The fork build adds host-dense/head skip gates and the MTP drafter; the legacy build is the fallback. Which one runs is picked automatically unless an engine override is set in the environment.</p>
+          <p className="fine">This is the standalone q4_lite Metal engine the host launches for Qwen4-35B-A3B — the same model served to OpenCode. The fork build adds host-dense/head skip gates and the MTP drafter; the legacy build is the fallback. Launch uses the selected engine; until one is chosen the host prefers the fork, and STRATA_QWEN4_ENGINE still overrides both.</p>
         </Card>
 
         <Card>

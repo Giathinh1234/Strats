@@ -129,6 +129,8 @@ test('qwen4 engine pick: auto follows fork existence, explicit choice wins', () 
     assert.equal(pickQwen4Engine('/h', 'legacy', yes).id, 'legacy');
     assert.equal(pickQwen4Engine('/h', 'fork', no).id, 'fork');
     assert.equal(pickQwen4Engine('/h', 'bogus', yes).id, 'fork');
+    assert.equal(pickQwen4Engine('/h', 'repo-metal', no).id, 'repo-metal');
+    assert.match(pickQwen4Engine('/h', 'repo-metal', yes).engine, /strata\/engine\/build-metal-q4lite\/strata$/);
     assert.match(pickQwen4Engine('/h', 'fork', no).engine, /engine-fork\/build-metal-q4lite\/strata$/);
     assert.match(pickQwen4Engine('/h', 'legacy', yes).engine, /strata\/engine\/build-q4lite\/strata$/);
     // Explicit env path always wins under auto.

@@ -455,3 +455,4 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+.engine-option:disabled { opacity: .55; cursor: not-allowed; }

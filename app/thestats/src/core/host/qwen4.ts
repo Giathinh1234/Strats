@@ -102,11 +102,12 @@ export interface Qwen4Status {
 }
 
 /** `null` when the host is offline or the status read fails. */
-export async function qwen4Status(variant?: Qwen4Variant, context?: Qwen4Context): Promise<Qwen4Status | null> {
+export async function qwen4Status(variant?: Qwen4Variant, context?: Qwen4Context, engine?: Qwen4EngineId): Promise<Qwen4Status | null> {
   try {
     const params = new URLSearchParams();
     if (variant) params.set('variant', variant);
     if (context) params.set('context', String(context));
+    if (engine) params.set('engine', engine);
     const qs = params.toString() ? `?${params.toString()}` : '';
     const value = await get<Qwen4Status>(`/api/qwen4/status${qs}`, 8000);
     return value && typeof value.present === 'boolean' ? value : null;
@@ -126,9 +127,29 @@ export interface Qwen4Launch {
 }
 
 /** Launch the custom engine from the GUI (host spawns it in serve mode with fixed args). */
-export async function launchQwen4(variant?: Qwen4Variant, context?: Qwen4Context): Promise<Qwen4Launch> {
-  const body: { variant?: Qwen4Variant; context?: Qwen4Context } = {};
+export async function launchQwen4(variant?: Qwen4Variant, context?: Qwen4Context, engine?: Qwen4EngineId): Promise<Qwen4Launch> {
+  const body: { variant?: Qwen4Variant; context?: Qwen4Context; engine?: Qwen4EngineId } = {};
   if (variant) body.variant = variant;
   if (context) body.context = context;
+  if (engine) body.engine = engine;
   return send<Qwen4Launch>('POST', '/api/qwen4/launch', body, 15_000);
+}
+
+/** Installed engine ids the host can launch. `null` = host's automatic pick. */
+export type Qwen4EngineId = 'fork' | 'legacy' | 'repo-metal';
+
+const ENGINE_CHOICE_KEY = 'strats.qwen4.engine';
+
+/** The engine this app launches, remembered across restarts. */
+export function qwen4EngineChoice(): Qwen4EngineId | null {
+  try {
+    const value = localStorage.getItem(ENGINE_CHOICE_KEY);
+    return value === 'fork' || value === 'legacy' || value === 'repo-metal' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setQwen4EngineChoice(engine: Qwen4EngineId): void {
+  try { localStorage.setItem(ENGINE_CHOICE_KEY, engine); } catch { /* storage unavailable: auto pick */ }
 }

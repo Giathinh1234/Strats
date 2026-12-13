@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
-import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4ContextRisk, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -135,7 +135,7 @@ export function ModelsScreen() {
   // Qwen4 runs outside Control (custom q4_lite engine), so its
   // card comes from the host's filesystem/process probe, refreshed too.
   const refreshQwen4 = useCallback(async () => {
-    const s = await qwen4Status(qwen4Variant, qwen4Context);
+    const s = await qwen4Status(qwen4Variant, qwen4Context, qwen4EngineChoice() ?? undefined);
     if (s) setQwen4(s);
   }, [qwen4Variant, qwen4Context]);
 
@@ -160,7 +160,7 @@ export function ModelsScreen() {
     setConfirmRiskyLaunch(false);
     setLaunchingQwen4(true);
     try {
-      const launched = await launchQwen4(qwen4Variant, qwen4Context);
+      const launched = await launchQwen4(qwen4Variant, qwen4Context, qwen4EngineChoice() ?? undefined);
       toast(
         launched.alreadyRunning
           ? 'Qwen4 is already running.'
@@ -309,7 +309,7 @@ export function ModelsScreen() {
                 </div>
                 {qwen4.running ? <Badge tone="accent" dot>running</Badge> : <Badge tone="neutral">not running</Badge>}
               </div>
-              <p className="model-card__note">Not a Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; chat with it in the tstrat terminal once launched — the GUI chat screen is not wired to it yet.</p>
+              <p className="model-card__note">Not a Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; once it is running, Chat answers through it automatically.</p>
               <div className="model-card__stats">
                 <div><span>Context</span><strong>{qwen4.running?.contextMax ? tok(qwen4.running.contextMax) : `${tok(qwen4Context)} run`}</strong></div>
                 <div><span>Decode</span><strong>{qwen4.running ? `${fmt(telemetry.decodeTps, 1)} tok/s` : 'not running'}</strong></div>
