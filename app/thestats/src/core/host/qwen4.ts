@@ -23,6 +23,9 @@ export interface Qwen4Status {
   profile: boolean;
   engine: boolean;
   enginePath?: string;
+  engineId?: string;
+  mtp?: boolean;
+  arenaPlan?: { mode: string; ramGb: number; arenaGb: number; keepFreeGb: number; plannedGb: number };
   quant?: string;
   variant?: Qwen4Variant;
   variantLabel?: string;

@@ -11,7 +11,7 @@ import { MachineModeControl } from '../machineguard/MachineModeControl';
 import { CapControl } from '../machineguard/CapControl';
 import { useMachineGuardState } from '../machineguard/useMachineGuardState';
 import { useTelemetry } from '../../core/telemetry';
-import { linkOpenCode, opencodeStatus, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus } from '../../core/host';
+import { linkOpenCode, opencodeStatus, qwen4Status, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus, type Qwen4Status } from '../../core/host';
 import type { Theme } from '../../core/types';
 
 export function SettingsScreen() {
@@ -44,6 +44,21 @@ export function SettingsScreen() {
   useEffect(() => {
     let cancelled = false;
     void opencodeStatus().then((s) => { if (!cancelled && s) setOcStatus(s); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const [engineStatus, setEngineStatus] = useState<Qwen4Status | null>(null);
+  const [engineBusy, setEngineBusy] = useState(false);
+
+  const refreshEngine = async () => {
+    setEngineBusy(true);
+    try { setEngineStatus(await qwen4Status()); }
+    finally { setEngineBusy(false); }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void qwen4Status().then((s) => { if (!cancelled) setEngineStatus(s); });
     return () => { cancelled = true; };
   }, []);
 
@@ -216,6 +231,41 @@ export function SettingsScreen() {
             <Button variant="ghost" loading={ocBusy} disabled={!ocStatus?.linked} onClick={() => void unlinkOpenCodeNow()}>Unlink</Button>
           </div>
           <p className="fine">Adds one <code>strats</code> provider pointing at this app's local API (<code>127.0.0.1:47837/v1</code>) with every installed model. Your other providers and settings stay untouched, a timestamped backup is written first, and an invalid config is refused rather than overwritten. Restart OpenCode after linking so it picks the models up. A model answers in OpenCode while it is loaded here.</p>
+        </Card>
+
+        <Card>
+          <CardHead
+            title="Engine"
+            hint="Which engine binary this app runs Qwen4 with"
+            icon={<Icon name="cpu" size={18} />}
+            action={engineStatus?.running
+              ? <Badge tone="accent" dot>running</Badge>
+              : engineStatus
+                ? <Badge tone={engineStatus.present && engineStatus.engine ? 'info' : 'muted'} dot>{engineStatus.present && engineStatus.engine ? 'installed' : 'unavailable'}</Badge>
+                : <Badge tone="muted" dot>checking…</Badge>}
+          />
+          {engineStatus ? (
+            <>
+              <div className="budget-summary">
+                <div><span>Engine</span><strong>{engineStatus.engineId === 'fork' ? 'Fork · Metal q4_lite' : engineStatus.engineId === 'legacy' ? 'Legacy q4_lite' : engineStatus.engineId ?? '—'}</strong></div>
+                <div><span>Installed</span><strong>{engineStatus.engine ? 'yes' : 'missing'}</strong></div>
+                <div><span>Model files</span><strong>{engineStatus.present ? `present · ${engineStatus.quant ?? '?'}` : 'missing'}</strong></div>
+                <div><span>Variant</span><strong>{engineStatus.variantLabel ?? engineStatus.variant ?? '—'}</strong></div>
+                <div><span>Speculation</span><strong>{engineStatus.specLabel ?? (engineStatus.spec != null ? `spec ${engineStatus.spec}` : '—')}</strong></div>
+                <div><span>MTP drafter</span><strong>{engineStatus.mtp ? 'on' : 'off'}</strong></div>
+                <div><span>Context</span><strong>{engineStatus.contextMax != null ? `${fmt(engineStatus.contextMax, 0)} tokens` : '—'}</strong></div>
+                <div><span>Arena budget</span><strong>{engineStatus.arenaPlan ? `${fmt(engineStatus.arenaPlan.arenaGb, 1)} GB (${engineStatus.arenaPlan.mode})` : '—'}</strong></div>
+                <div><span>Running</span><strong>{engineStatus.running ? `yes · pid ${engineStatus.running.pid}` : 'no'}</strong></div>
+              </div>
+              {engineStatus.enginePath ? <p className="fine"><code>{engineStatus.enginePath}</code></p> : null}
+            </>
+          ) : (
+            <p className="fine">Could not read the engine status. The host may not be running.</p>
+          )}
+          <div className="row-actions">
+            <Button variant="secondary" icon="refresh" loading={engineBusy} onClick={() => void refreshEngine()}>Refresh engine status</Button>
+          </div>
+          <p className="fine">This is the standalone q4_lite Metal engine the host launches for Qwen4-35B-A3B — the same model served to OpenCode. The fork build adds host-dense/head skip gates and the MTP drafter; the legacy build is the fallback. Which one runs is picked automatically unless an engine override is set in the environment.</p>
         </Card>
 
         <Card>
