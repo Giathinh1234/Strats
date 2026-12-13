@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Context, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4SpecForContext, qwen4SpecLabel, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process } from '../server/qwen4-status.mjs';
+import { buildQwen4Command, buildQwen4ServeArgs, createQwen4Collector, parseQwen4Process, pickQwen4Context, pickQwen4Engine, pickQwen4Files, pickQwen4Variant, qwen4ArenaPlan, qwen4LaunchBlocker, qwen4MtpEnabled, qwen4Paths, qwen4SpecForContext, qwen4SpecLabel, qwen4VariantEnv, qwen4VariantLabel, stopQwen4Process, qwen4EngineCandidates, qwen4EngineInventory, qwen4SpeedTips } from '../server/qwen4-status.mjs';
 
 test('qwen4 status: process parser finds only the custom engine', () => {
   const ps = [
@@ -255,4 +255,81 @@ test('qwen4 context: long launches use spec 2, 32k keeps spec 3 + MTP', () => {
   const widest = buildQwen4ServeArgs(forkPaths, shards, { mtp: true, context: 262144 });
   assert.equal(widest[widest.indexOf('--max-context') + 1], '262144');
   assert.equal(widest[widest.indexOf('--spec') + 1], '2');
+});
+
+test('qwen4 engines: candidates cover fork, legacy and the repo metal build', () => {
+  const c = qwen4EngineCandidates('/h');
+  assert.deepEqual(c.map((x) => x.id), ['fork', 'legacy', 'repo-metal']);
+  assert.match(c[0].path, /^\/h\/strata-mac-engine\/engine-fork\/build-metal-q4lite\/strata$/);
+  assert.equal(c[0].repoDir, null);
+  assert.match(c[1].path, /^\/h\/strata\/engine\/build-q4lite\/strata$/);
+  assert.equal(c[1].repoDir, '/h/strata');
+  assert.match(c[2].path, /^\/h\/strata\/engine\/build-metal-q4lite\/strata$/);
+});
+
+test('qwen4 engines: inventory reports exists/sha/active and source staleness', async () => {
+  const day = 86400000;
+  const t0 = Date.parse('2026-12-06T12:00:00');
+  const io = {
+    stat: async (p) => (p.includes('build-q4lite') ? { sizeBytes: 5418024, mtimeMs: t0 } : null),
+    sha256: async () => '4809924909d10ccfdeadbeef',
+    gitHead: async () => ({ hash: 'abc1234', date: '2026-12-13', subject: 'newer source', dirty: true }),
+  };
+  const inv = await qwen4EngineInventory('/h', '/h/strata/engine/build-q4lite/strata', io);
+  assert.equal(inv.length, 3);
+  const [fork, legacy, repoMetal] = inv;
+  assert.equal(fork.exists, false);
+  assert.equal(fork.sha256, null);
+  assert.equal(fork.source, null);
+  assert.equal(legacy.exists, true);
+  assert.equal(legacy.sha256, '4809924909d10ccf');
+  assert.equal(legacy.active, true);
+  assert.equal(legacy.stale, true, 'binary (Dec 6) predates source HEAD (Dec 13)');
+  assert.equal(legacy.source.hash, 'abc1234');
+  assert.equal(repoMetal.exists, false, 'repo-metal path also lacks build-q4lite');
+  // A binary built after the source HEAD is not stale; git failure degrades to null.
+  const fresh = await qwen4EngineInventory('/h', '', {
+    stat: async () => ({ sizeBytes: 10, mtimeMs: t0 + 30 * day }),
+    sha256: async () => 'x'.repeat(64),
+    gitHead: async () => ({ hash: 'abc1234', date: '2026-12-13', subject: '', dirty: false }),
+  });
+  assert.equal(fresh[1].stale, false);
+  const noGit = await qwen4EngineInventory('/h', '', {
+    stat: async () => ({ sizeBytes: 10, mtimeMs: t0 }),
+    sha256: async () => null,
+    gitHead: async () => null,
+  });
+  assert.equal(noGit[1].source, null);
+  assert.equal(noGit[1].stale, false);
+  assert.equal(noGit[1].sha256, null);
+});
+
+test('qwen4 speed tips: only untried levers, keyed to the actual setup', () => {
+  const plan = { mode: 'performance', arenaGb: 7.0 };
+  const forkTips = qwen4SpeedTips({
+    engineId: 'fork', mtp: false, contextMax: 262144, plan,
+    learnedProfile: { exists: false, path: '/h/learned.bin' },
+    envOverrides: { arenaGb: '6.5' },
+  });
+  const ids = forkTips.map((t) => t.id);
+  assert.ok(ids.includes('spec-min-p'));
+  assert.ok(ids.includes('mtp-off'));
+  assert.ok(ids.includes('learned-profile-missing'));
+  assert.ok(ids.includes('arena-long-context'));
+  assert.ok(ids.includes('env-arena-override'));
+  // Legacy never gets fork-only tips; 32k + small arena suggests the measured 6.5 GB.
+  const legacyTips = qwen4SpeedTips({
+    engineId: 'legacy', mtp: false, contextMax: 32768,
+    plan: { mode: 'normal', arenaGb: 3.0 },
+    learnedProfile: { exists: true, modifiedAt: '2026-12-12T00:00:00.000Z' },
+    envOverrides: {},
+  });
+  const legacyIds = legacyTips.map((t) => t.id);
+  assert.equal(legacyIds.includes('spec-min-p'), false);
+  assert.equal(legacyIds.includes('mtp-off'), false);
+  assert.ok(legacyIds.includes('arena-32k'));
+  assert.ok(legacyIds.includes('learned-profile-retrain'));
+  // Measured no-wins never come back as tips.
+  assert.equal(JSON.stringify(forkTips).includes('AHEAD_BEFORE_WAIT'), false);
+  assert.equal(JSON.stringify(forkTips).includes('IO_THREADS'), false);
 });

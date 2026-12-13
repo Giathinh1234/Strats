@@ -256,8 +256,39 @@ export function SettingsScreen() {
                 <div><span>Context</span><strong>{engineStatus.contextMax != null ? `${fmt(engineStatus.contextMax, 0)} tokens` : '—'}</strong></div>
                 <div><span>Arena budget</span><strong>{engineStatus.arenaPlan ? `${fmt(engineStatus.arenaPlan.arenaGb, 1)} GB (${engineStatus.arenaPlan.mode})` : '—'}</strong></div>
                 <div><span>Running</span><strong>{engineStatus.running ? `yes · pid ${engineStatus.running.pid}` : 'no'}</strong></div>
+                <div><span>Learned profile</span><strong>{engineStatus.learnedProfile ? (engineStatus.learnedProfile.exists ? `yes · ${engineStatus.learnedProfile.modifiedAt?.slice(0, 10) ?? '?'}` : 'missing') : '—'}</strong></div>
               </div>
               {engineStatus.enginePath ? <p className="fine"><code>{engineStatus.enginePath}</code></p> : null}
+              {engineStatus.engines?.length ? (
+                <>
+                  <p className="fine"><strong>Installed on this Mac</strong></p>
+                  {engineStatus.engines.map((e) => (
+                    <div key={e.id}>
+                      <div className="settings-row">
+                        <div>
+                          <strong>{e.label}</strong>
+                          <span>{e.exists ? `${fmt((e.sizeBytes ?? 0) / 1048576, 1)} MB · built ${e.modifiedAt?.slice(0, 10) ?? '?'} · sha256 ${e.sha256 ?? '?'}…` : 'Not built on this Mac'}</span>
+                        </div>
+                        {e.active ? <Badge tone="accent" dot>in use</Badge> : <Badge tone="muted">standby</Badge>}
+                      </div>
+                      <p className="fine">
+                        <code>{e.path}</code>
+                        {e.source ? ` · source ${e.source.hash} (${e.source.date})${e.source.dirty ? ' · uncommitted engine changes' : ''}` : e.repoDir === null ? ' · standalone tree, no git — the build date + hash above are its version' : ''}
+                        {e.stale ? ' · source is newer than this binary — a rebuild is available' : ''}
+                        {e.source?.subject ? ` · “${e.source.subject}”` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </>
+              ) : null}
+              {engineStatus.speedTips?.length ? (
+                <>
+                  <p className="fine"><strong>Could make it faster</strong></p>
+                  {engineStatus.speedTips.map((tip) => (
+                    <p key={tip.id} className="fine"><strong>{tip.title}.</strong> {tip.detail}</p>
+                  ))}
+                </>
+              ) : null}
             </>
           ) : (
             <p className="fine">Could not read the engine status. The host may not be running.</p>

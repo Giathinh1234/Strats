@@ -16,6 +16,29 @@ export type Qwen4Variant = 'a' | 'control' | 'b';
  *  faster at 50k tokens); 32k keeps spec 3 + MTP. */
 export type Qwen4Context = 32768 | 65536 | 131072 | 262144;
 
+/** One engine binary installed on this Mac (host inventory). `stale` when
+ *  the binary predates its repo's latest engine-source commit. */
+export interface Qwen4EngineInfo {
+  id: string;
+  label: string;
+  path: string;
+  exists: boolean;
+  sizeBytes: number | null;
+  modifiedAt: string | null;
+  sha256: string | null;
+  active: boolean;
+  repoDir: string | null;
+  source: { hash: string; date: string; subject: string; dirty: boolean } | null;
+  stale: boolean;
+}
+
+/** An untried speed option for the current launch setup (host-computed). */
+export interface Qwen4SpeedTip {
+  id: string;
+  title: string;
+  detail: string;
+}
+
 export interface Qwen4Status {
   present: boolean;
   pack: boolean;
@@ -34,6 +57,9 @@ export interface Qwen4Status {
   specLabel?: string;
   running: { pid: number; contextMax: number | null } | null;
   command: string;
+  engines?: Qwen4EngineInfo[];
+  learnedProfile?: { path: string; exists: boolean; sizeBytes: number | null; modifiedAt: string | null };
+  speedTips?: Qwen4SpeedTip[];
 }
 
 /** `null` when the host is offline or the status read fails. */

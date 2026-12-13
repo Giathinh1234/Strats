@@ -19,6 +19,6 @@ export {
   type HostNativeState,
 } from './models';
 export { machineGuardState, setMachineGuardSettings, type MachineGuardState } from './guard';
-export { launchQwen4, qwen4Status, stopQwen4, type Qwen4Context, type Qwen4Launch, type Qwen4Status, type Qwen4Variant } from './qwen4';
+export { launchQwen4, qwen4Status, stopQwen4, type Qwen4Context, type Qwen4EngineInfo, type Qwen4Launch, type Qwen4SpeedTip, type Qwen4Status, type Qwen4Variant } from './qwen4';
 export { linkOpenCode, opencodeStatus, unlinkOpenCode, type OpenCodeLinkResult, type OpenCodeStatus } from './opencode';
 export { stopChat, streamChat, streamQwen4Chat, type ChatFrame, type ChatRequest, type Qwen4ChatRequest } from './chat';

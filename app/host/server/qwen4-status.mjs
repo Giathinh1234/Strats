@@ -12,7 +12,8 @@
  */
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, readdirSync } from 'node:fs';
-import { readdir as readdirP } from 'node:fs/promises';
+import { readdir as readdirP, readFile as readFileP, stat as statP } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { resolvePython } from './python-resolver.mjs';
 import { homedir, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -300,6 +301,11 @@ export async function qwen4Status({ mode, engine, variant, context } = {}) {
     shards = (await listQwen4Shards(paths.shardsDir)).filter((n) => n.endsWith('.gguf')).sort();
   } catch { /* no shards directory: reported as absent below */ }
   const pack = existsSync(paths.packIndex);
+  const learnedProfile = await qwen4LearnedProfileInfo();
+  const envOverrides = {
+    arenaGb: process.env.STRATA_METAL_ARENA_GB || null,
+    keepFreeGb: process.env.STRATA_METAL_KEEP_FREE_GB || null,
+  };
   return {
     present: pack && shards.length > 0,
     pack,
@@ -318,7 +324,165 @@ export async function qwen4Status({ mode, engine, variant, context } = {}) {
     specLabel: qwen4SpecLabel(ctx, useMtp),
     command: buildQwen4Command(paths, shards, plan, { variant: v, context: ctx }),
     arenaPlan: plan,
+    engines: await qwen4EngineInventoryCached(homedir(), paths.engine),
+    learnedProfile,
+    envOverrides,
+    speedTips: qwen4SpeedTips({ engineId: paths.engineId, mtp: useMtp, contextMax: ctx, plan, learnedProfile, envOverrides }),
   };
+}
+
+// --- Engine inventory: every q4_lite engine installed on this Mac, its
+// build/update state, the learned profile, and untried speed options.
+// Read-only and degrade-safe: any failed probe becomes null/false, never a
+// failed status call. The whole inventory is cached for 30 s (binaries are
+// rebuilt rarely; hashes are the expensive part). IO is injectable for tests.
+
+/** Every engine binary this app knows how to launch, wherever it lives. */
+export function qwen4EngineCandidates(home = homedir()) {
+  return [
+    { id: 'fork', label: 'Fork · Metal q4_lite', path: join(home, 'strata-mac-engine', 'engine-fork', 'build-metal-q4lite', 'strata'), repoDir: null, sourceSubpath: null },
+    { id: 'legacy', label: 'Legacy q4_lite', path: join(home, 'strata', 'engine', 'build-q4lite', 'strata'), repoDir: join(home, 'strata'), sourceSubpath: 'engine' },
+    { id: 'repo-metal', label: 'Repo Metal build', path: join(home, 'strata', 'engine', 'build-metal-q4lite', 'strata'), repoDir: join(home, 'strata'), sourceSubpath: 'engine' },
+  ];
+}
+
+async function defaultEngineStat(p) {
+  try { const s = await statP(p); return { sizeBytes: s.size, mtimeMs: s.mtimeMs }; } catch { return null; }
+}
+
+async function defaultEngineSha(p) {
+  try { return createHash('sha256').update(await readFileP(p)).digest('hex'); } catch { return null; }
+}
+
+async function defaultGitHead(dir, subpath) {
+  try {
+    const args = ['-C', dir, 'log', '-1', '--format=%h\t%ad\t%s', '--date=short'];
+    if (subpath) args.push('--', subpath);
+    const { stdout } = await execFileP('git', args, { timeout: 2000 });
+    const [hash, date, subject] = stdout.trim().split('\t');
+    if (!hash || !date) return null;
+    let dirty = false;
+    try {
+      const s = await execFileP('git', ['-C', dir, 'status', '--porcelain', ...(subpath ? ['--', subpath] : [])], { timeout: 2000 });
+      dirty = s.stdout.trim().length > 0;
+    } catch { /* dirty unknown: leave false */ }
+    return { hash, date, subject: subject || '', dirty };
+  } catch { return null; }
+}
+
+/**
+ * One entry per candidate engine: exists/size/built-date/short sha256,
+ * which one is active, and (for repo-built engines) the source HEAD it was
+ * presumably built from — `stale` when the binary predates that source.
+ */
+export async function qwen4EngineInventory(home = homedir(), activeEnginePath = '', io = {}) {
+  const stat = io.stat || defaultEngineStat;
+  const sha256 = io.sha256 || defaultEngineSha;
+  const gitHead = io.gitHead || defaultGitHead;
+  const repoCache = new Map();
+  const out = [];
+  for (const c of qwen4EngineCandidates(home)) {
+    const st = await stat(c.path);
+    let source = null;
+    if (c.repoDir) {
+      if (!repoCache.has(c.repoDir)) repoCache.set(c.repoDir, await gitHead(c.repoDir, c.sourceSubpath));
+      source = repoCache.get(c.repoDir);
+    }
+    const headMs = source?.date ? Date.parse(`${source.date}T00:00:00`) : null;
+    out.push({
+      id: c.id,
+      label: c.label,
+      path: c.path,
+      exists: Boolean(st),
+      sizeBytes: st?.sizeBytes ?? null,
+      modifiedAt: st ? new Date(st.mtimeMs).toISOString() : null,
+      sha256: st ? ((await sha256(c.path)) || '').slice(0, 16) || null : null,
+      active: Boolean(activeEnginePath) && c.path === activeEnginePath,
+      repoDir: c.repoDir,
+      source,
+      stale: Boolean(st && headMs != null && st.mtimeMs < headMs),
+    });
+  }
+  return out;
+}
+
+let engineInventoryCache = { at: 0, value: null, inflight: null };
+
+async function qwen4EngineInventoryCached(home, activeEnginePath) {
+  const now = Date.now();
+  if (engineInventoryCache.value && now - engineInventoryCache.at < 30000) return engineInventoryCache.value;
+  if (engineInventoryCache.inflight) return engineInventoryCache.inflight;
+  const run = qwen4EngineInventory(home, activeEnginePath)
+    .then((v) => { engineInventoryCache = { at: Date.now(), value: v, inflight: null }; return v; })
+    .catch(() => []);
+  engineInventoryCache.inflight = run;
+  return run;
+}
+
+async function qwen4LearnedProfileInfo() {
+  const path = learnedProfilePath();
+  const st = await defaultEngineStat(path);
+  return { path, exists: Boolean(st), sizeBytes: st?.sizeBytes ?? null, modifiedAt: st ? new Date(st.mtimeMs).toISOString() : null };
+}
+
+/**
+ * Untried, honest speed options for the current launch setup. Only levers
+ * that were never measured (or never shipped) appear here — measured
+ * no-wins (AHEAD_BEFORE_WAIT, IO_THREADS=6, WIRE_ARENA) stay out. Pure.
+ */
+export function qwen4SpeedTips({ engineId, mtp, contextMax, plan, learnedProfile, envOverrides } = {}) {
+  const tips = [];
+  if (engineId === 'fork') {
+    tips.push({
+      id: 'spec-min-p',
+      title: 'Try --spec-min-p 0.4 (untested)',
+      detail: 'Skip low-confidence draft rows so their experts are never read (estimated −8–18 MB/token on varied text). Needs a token-match screen before it ships; the host does not pass this flag yet.',
+    });
+    if (!mtp) {
+      tips.push({
+        id: 'mtp-off',
+        title: 'MTP drafter is off',
+        detail: 'With the blk.40 sidecar present, launches at ≤32k context use spec 3 + MTP — the fastest measured setup at 32k.',
+      });
+    }
+  }
+  if (learnedProfile && !learnedProfile.exists) {
+    tips.push({
+      id: 'learned-profile-missing',
+      title: 'Train a learned expert profile',
+      detail: `None at ${learnedProfile.path}. The fork engine then prefetches by recency only; a demand-trained profile may raise its byte-hit rate.`,
+    });
+  } else if (learnedProfile?.exists) {
+    tips.push({
+      id: 'learned-profile-retrain',
+      title: 'Retrain the learned profile on broader prompts',
+      detail: `Current profile built ${String(learnedProfile.modifiedAt || '').slice(0, 10)}. It was demand-counted on a narrow prompt set; retraining on varied text may help (untested).`,
+    });
+  }
+  if (plan) {
+    const ctx = pickQwen4Context(contextMax);
+    if (ctx > 32768 && plan.arenaGb > 4) {
+      tips.push({
+        id: 'arena-long-context',
+        title: 'Arena is large for this context length',
+        detail: `Plan arena is ${plan.arenaGb} GB at ${ctx} tokens. The engine caps its planned footprint (arena plus ~7.3 GB held incl. KV at 256k); a 6.0 GB arena there was memory-killed. Keep arena ≤~4 GB above 32k context.`,
+      });
+    } else if (ctx <= 32768 && plan.arenaGb < 6.5) {
+      tips.push({
+        id: 'arena-32k',
+        title: 'Raise arena toward 6.5 GB at 32k context',
+        detail: `The measured stack used a 6.5 GB arena at 32k. Current plan: ${plan.arenaGb} GB (${plan.mode}).`,
+      });
+    }
+  }
+  if (envOverrides?.arenaGb) {
+    tips.push({
+      id: 'env-arena-override',
+      title: 'Host environment overrides the arena plan',
+      detail: `STRATA_METAL_ARENA_GB=${envOverrides.arenaGb} is set on the host process and wins over the mode plan when the engine launches.`,
+    });
+  }
+  return tips;
 }
 
 export async function stopQwen4Process(pid) {
