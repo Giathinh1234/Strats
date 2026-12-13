@@ -510,6 +510,218 @@ export async function launchQwen4({ mode, engine, variant, context } = {}) {
   return { pid: child.pid, alreadyRunning: false, arenaGb: plan.arenaGb, keepFreeGb: plan.keepFreeGb, mode: plan.mode, ...engineMeta };
 }
 
+// --- Tool calling, in the model's own template format ---------------------
+// The GGUF chat template puts a `# Tools` block in the system header and
+// renders calls as XML:
+//   <tool_call>\n<function={name}>\n<parameter={p}>\n{value}\n</parameter>\n</function>\n</tool_call>
+// Tool results are role-`tool` turns; assistant history wraps reasoning in
+// <think>...</think>. The helpers below mirror that template; the streaming
+// parser also tolerates JSON-style <tool_call>{...}</tool_call> bodies.
+
+const QWEN4_IM_START = 248045, QWEN4_IM_END = 248046, QWEN4_NL = 198;
+
+function qwen4ContentText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((part) => {
+    if (typeof part === 'string') return part;
+    if (part && typeof part === 'object') return String(part.text ?? part.content ?? '');
+    return '';
+  }).join('');
+  return content == null ? '' : String(content);
+}
+
+function qwen4ToolSpec(tool) {
+  if (!tool || typeof tool !== 'object') return null;
+  if (tool.type === 'function' && tool.function && typeof tool.function === 'object') return tool;
+  if (tool.function && typeof tool.function === 'object') return { type: 'function', function: tool.function };
+  if (typeof tool.name === 'string' && tool.name) return { type: 'function', function: tool };
+  return null;
+}
+
+export function qwen4ToolsBlock(tools) {
+  const specs = (Array.isArray(tools) ? tools : []).map(qwen4ToolSpec).filter(Boolean);
+  if (!specs.length) return '';
+  return [
+    '# Tools',
+    '',
+    'You may call one or more functions to assist with the user query.',
+    '',
+    'You are provided with function signatures within <tools></tools> XML tags:',
+    '<tools>',
+    ...specs.map((s) => JSON.stringify(s)),
+    '</tools>',
+    '',
+    'If you choose to call a function, use exactly this format:',
+    '<tool_call>',
+    '<function={function-name}>',
+    '<parameter={parameter-name}>',
+    '{parameter-value}',
+    '</parameter>',
+    '</function>',
+    '</tool_call>',
+  ].join('\n');
+}
+
+export function qwen4RenderToolCalls(toolCalls) {
+  if (!Array.isArray(toolCalls)) return '';
+  let out = '';
+  for (const call of toolCalls) {
+    if (!call || typeof call !== 'object') continue;
+    const fn = (call.function && typeof call.function === 'object') ? call.function : call;
+    const name = typeof fn.name === 'string' ? fn.name : '';
+    if (!name) continue;
+    let args = fn.arguments;
+    if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+    out += `<tool_call>\n<function=${name}>\n`;
+    for (const [k, v] of Object.entries(args)) {
+      out += `<parameter=${k}>\n${typeof v === 'string' ? v : JSON.stringify(v)}\n</parameter>\n`;
+    }
+    out += '</function>\n</tool_call>';
+  }
+  return out;
+}
+
+function qwen4ParamValue(raw) {
+  const v = String(raw).trim();
+  if (v === '') return '';
+  try { return JSON.parse(v); } catch { return v; }
+}
+
+export function parseQwen4ToolCallBody(body) {
+  if (typeof body !== 'string' || !body.trim()) return null;
+  const text = body.trim();
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text);
+      if (obj && typeof obj.name === 'string' && obj.name) {
+        let args = obj.arguments ?? {};
+        if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+        if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+        return { name: obj.name, arguments: args };
+      }
+    } catch { /* fall through to the XML form */ }
+  }
+  const fn = text.match(/<function=([^>\s]+)>([\s\S]*?)<\/function>/);
+  if (!fn) return null;
+  const args = {};
+  for (const m of fn[2].matchAll(/<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g)) {
+    args[m[1]] = qwen4ParamValue(m[2]);
+  }
+  return { name: fn[1], arguments: args };
+}
+
+/**
+ * Streaming splitter for generated text: suppresses <think> spans, lifts
+ * <tool_call> blocks out as {name, arguments} events, and passes everything
+ * else through as text. Partial tags at chunk boundaries are held back
+ * until the next chunk (or flush) resolves them.
+ */
+export function createQwen4ToolParser({ onText, onToolCall, startInThink = false } = {}) {
+  const THINK_OPEN = '<think>', THINK_CLOSE = '</think>', TOOL_OPEN = '<tool_call>', TOOL_CLOSE = '</tool_call>';
+  let mode = startInThink ? 'think' : 'text';
+  let buf = '';
+  let toolBuf = '';
+  const holdback = (s, tags) => {
+    let hold = 0;
+    for (const tag of tags) {
+      const max = Math.min(s.length, tag.length - 1);
+      for (let n = max; n > 0; n--) {
+        if (s.endsWith(tag.slice(0, n))) { hold = Math.max(hold, n); break; }
+      }
+    }
+    return hold;
+  };
+  const emitCall = (raw) => {
+    const call = parseQwen4ToolCallBody(raw);
+    if (call) onToolCall?.(call);
+    else onText?.(TOOL_OPEN + raw);
+  };
+  const drain = (final) => {
+    for (;;) {
+      if (mode === 'think') {
+        const i = buf.indexOf(THINK_CLOSE);
+        if (i < 0) {
+          if (final) buf = '';
+          else { const h = holdback(buf, [THINK_CLOSE]); buf = buf.slice(buf.length - h); }
+          return;
+        }
+        buf = buf.slice(i + THINK_CLOSE.length);
+        mode = 'text';
+        continue;
+      }
+      if (mode === 'tool') {
+        const i = buf.indexOf(TOOL_CLOSE);
+        if (i < 0) {
+          toolBuf += buf; buf = '';
+          if (final) { const raw = toolBuf; toolBuf = ''; mode = 'text'; emitCall(raw); }
+          return;
+        }
+        toolBuf += buf.slice(0, i);
+        buf = buf.slice(i + TOOL_CLOSE.length);
+        const raw = toolBuf; toolBuf = '';
+        mode = 'text';
+        emitCall(raw);
+        continue;
+      }
+      const iThink = buf.indexOf(THINK_OPEN), iTool = buf.indexOf(TOOL_OPEN);
+      let idx = -1, kind = null;
+      if (iThink >= 0 && (iTool < 0 || iThink < iTool)) { idx = iThink; kind = 'think'; }
+      else if (iTool >= 0) { idx = iTool; kind = 'tool'; }
+      if (idx < 0) {
+        if (final) { if (buf) onText?.(buf); buf = ''; }
+        else {
+          const h = holdback(buf, [THINK_OPEN, TOOL_OPEN]);
+          if (buf.length - h > 0) { onText?.(buf.slice(0, buf.length - h)); buf = buf.slice(buf.length - h); }
+        }
+        return;
+      }
+      if (idx > 0) onText?.(buf.slice(0, idx));
+      if (kind === 'think') { buf = buf.slice(idx + THINK_OPEN.length); mode = 'think'; }
+      else { buf = buf.slice(idx + TOOL_OPEN.length); mode = 'tool'; toolBuf = ''; }
+    }
+  };
+  return {
+    push(text) { if (text) { buf += text; drain(false); } },
+    flush() { drain(true); },
+  };
+}
+
+/**
+ * Prompt assembly as token ops ({id} for specials, {text} to encode): the
+ * no-tools path is byte-identical to the historical inline builder; with
+ * tools it follows the model's chat template (effort header + tools block,
+ * `tool` turns, assistant <think>+XML calls, generation opens <think>).
+ */
+export function buildQwen4PromptOps(messages, { tools } = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  const ops = [];
+  const turn = (role, text) => { ops.push({ id: QWEN4_IM_START }, { text: `${role}\n${text}` }, { id: QWEN4_IM_END }, { id: QWEN4_NL }); };
+  const block = qwen4ToolsBlock(tools);
+  if (!block) {
+    for (const m of list) {
+      const role = ['system', 'user', 'assistant'].includes(m?.role) ? m.role : 'user';
+      turn(role, String(m?.content ?? ''));
+    }
+    ops.push({ id: QWEN4_IM_START }, { text: 'assistant\n' });
+    return ops;
+  }
+  turn('system', `Reasoning effort is set to high.\n\n${block}`);
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    const role = m.role === 'developer' ? 'system' : m.role;
+    if (role === 'system' || role === 'user') turn(role, qwen4ContentText(m.content));
+    else if (role === 'assistant') {
+      const reasoning = qwen4ContentText(m.reasoning_content ?? m.reasoning).trim();
+      const content = qwen4ContentText(m.content).trim();
+      turn('assistant', `<think>${reasoning}</think>${content}${qwen4RenderToolCalls(m.tool_calls)}`);
+    } else if (role === 'tool') turn('tool', `${qwen4ContentText(m.content)}\n`);
+    else turn('user', qwen4ContentText(m.content));
+  }
+  ops.push({ id: QWEN4_IM_START }, { text: 'assistant\n<think>' });
+  return ops;
+}
+
 /**
  * Chat with the resident Qwen4 serve child: ChatML-tokenizes the history
  * via the Python sidecar, sends GEN on the serve stdin, and streams
@@ -517,7 +729,7 @@ export async function launchQwen4({ mode, engine, variant, context } = {}) {
  * Only the host-launched child can answer — an externally started engine
  * has no pipes here, so stop it and launch from the app/tstrat instead.
  */
-async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } = {}) {
+async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal, tools, onToolCall } = {}) {
   if (!serveChild || serveChild.killed || serveChild.exitCode !== null) {
     throw new Error('Qwen4 is not running in this app session — launch it first (/launch qwen4), then just type to chat.');
   }
@@ -531,11 +743,17 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
   const tok = ensureTokenizer(join(paths.shardsDir, shard1));
   const IM_START = 248045, IM_END = 248046;
   const ids = [];
-  for (const m of messages ?? []) {
-    const role = ['system', 'user', 'assistant'].includes(m.role) ? m.role : 'user';
-    ids.push(IM_START, ...(await tok.encode(`${role}\n${String(m.content ?? '')}`)), IM_END, 198);
+  for (const op of buildQwen4PromptOps(messages ?? [], { tools })) {
+    if (op.id != null) ids.push(op.id);
+    else ids.push(...(await tok.encode(op.text)));
   }
-  ids.push(IM_START, ...(await tok.encode('assistant\n')));
+  // With tools, generation opens inside <think> (template): route decoded
+  // deltas through the splitter so reasoning stays hidden and <tool_call>
+  // blocks surface as structured calls instead of raw text.
+  const parser = qwen4ToolsBlock(tools)
+    ? createQwen4ToolParser({ startInThink: true, onText: (t) => { if (!signal?.aborted) onDelta?.(t); }, onToolCall })
+    : null;
+  const emitDelta = (d) => { if (parser) parser.push(d); else if (!signal?.aborted) onDelta?.(d); };
 
   serveBusy = true;
   const outIds = [];
@@ -549,7 +767,7 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
       if (text.length > prevText.length) {
         const d = text.slice(prevText.length);
         prevText = text;
-        if (!signal?.aborted) onDelta?.(d);
+        emitDelta(d);
       }
     } catch { /* streaming decode is best-effort; final decode below is authoritative */ }
   });
@@ -560,7 +778,8 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
     const genIds = await Promise.race([collector.promise, timeout]);
     const clean = genIds.filter((x) => x !== IM_END);
     const full = await tok.decode(clean);
-    if (full.length > prevText.length && !signal?.aborted) onDelta?.(full.slice(prevText.length));
+    if (full.length > prevText.length && !signal?.aborted) emitDelta(full.slice(prevText.length));
+    if (parser && !signal?.aborted) parser.flush();
     return full;
   } finally {
     if (serveCollector === collector) serveCollector = null;
@@ -575,11 +794,11 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal } =
  * generation keeps draining in the background so token lines never leak
  * into the next reply — the queue releases only at DONE.
  */
-export async function streamQwen4Chat({ messages, maxNew = 1024, onDelta, signal } = {}) {
+export async function streamQwen4Chat({ messages, maxNew = 1024, onDelta, signal, tools, onToolCall } = {}) {
   if (!serveChild || serveChild.killed || serveChild.exitCode !== null) {
     throw new Error('Qwen4 is not running in this app session — launch it first (/launch qwen4), then just type to chat.');
   }
-  const run = () => streamQwen4ChatRun({ messages, maxNew, onDelta, signal });
+  const run = () => streamQwen4ChatRun({ messages, maxNew, onDelta, signal, tools, onToolCall });
   const p = qwen4GenChain.then(run, run);
   qwen4GenChain = p.catch(() => {});
   if (!signal) return p;
