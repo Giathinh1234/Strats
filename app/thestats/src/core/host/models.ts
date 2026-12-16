@@ -31,6 +31,38 @@ export async function listModels(): Promise<HostModels | null> {
   }
 }
 
+export interface HostCatalogSize {
+  id: string;
+  model: string;
+  about?: string;
+  download_gb?: number;
+  ram_needed_gb?: number;
+  fit_gb?: number | null;
+  on_this_pc?: boolean | string | null;
+  installed?: boolean;
+  experimental?: boolean;
+  images?: boolean;
+  imagesCapable?: boolean;
+  needsNewerEngine?: boolean;
+  local_files_path?: string;
+}
+
+export interface HostCatalogFamily {
+  family: string;
+  title: string;
+  about?: string;
+  experimental?: boolean;
+  images?: boolean;
+  sizes: HostCatalogSize[];
+}
+
+export interface HostCatalog {
+  families: HostCatalogFamily[];
+  contexts?: number[];
+  recommendation?: { family: string | null; model: string | null; context?: number; why?: string };
+  context_note?: string;
+}
+
 export interface HostNativeState {
   available?: boolean;
   summary?: string;
@@ -54,7 +86,7 @@ export interface HostNativeState {
     model?: string;
     startedAt?: string;
   }>;
-  catalog?: unknown;
+  catalog?: HostCatalog | null;
   installed?: {
     models?: Array<{
       model: string;
@@ -68,6 +100,8 @@ export interface HostNativeState {
   } | null;
 }
 
+export type HostNativeJob = NonNullable<HostNativeState['jobs']>[number];
+
 export async function nativeState(): Promise<HostNativeState | null> {
   try {
     // The cold native read builds the full catalog via Control; 8 s was
@@ -80,6 +114,16 @@ export async function nativeState(): Promise<HostNativeState | null> {
 
 export async function loadNativeModel(model: string): Promise<unknown> {
   return send('POST', '/api/native/operations', { kind: 'load', args: { model } }, 30_000);
+}
+
+/** Install a catalog model version through the native Control operation. */
+export async function installNativeModel(family: string, model: string, options?: { context?: number; vision?: boolean }): Promise<unknown> {
+  return send('POST', '/api/native/operations', { kind: 'install', args: { family, model, ...options } }, 30_000);
+}
+
+/** Cancel a running native operation by its job id. */
+export async function cancelNativeOperation(id: string): Promise<unknown> {
+  return send('POST', `/api/native/operations/${encodeURIComponent(id)}/cancel`, {}, 10_000);
 }
 
 /** Unload a loaded native instance by its instance id. */

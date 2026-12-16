@@ -27,12 +27,18 @@ export async function startAppUpdate(seamless = true): Promise<any> {
 export { chooseSetupLink, setupLinkState, type SetupLinkMode, type SetupLinkState } from './setup';
 export { deleteChat, listChats, readChat, saveChat, type HostChatFile, type HostChatMeta } from './chats';
 export {
+  cancelNativeOperation,
+  installNativeModel,
   listModels,
   loadNativeModel,
   nativeState,
   unloadNativeInstance,
+  type HostCatalog,
+  type HostCatalogFamily,
+  type HostCatalogSize,
   type HostModels,
   type HostModelVariant,
+  type HostNativeJob,
   type HostNativeState,
 } from './models';
 export { machineGuardState, setMachineGuardSettings, type MachineGuardState } from './guard';
