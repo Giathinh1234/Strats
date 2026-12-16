@@ -127,3 +127,6 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# subagent-driven development worktrees (scratch)
+/.worktrees/
