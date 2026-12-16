@@ -79,6 +79,20 @@ test('catalog fit_gb 16 with on_this_pc false maps to too-big', () => {
   assert.equal(generations[0].versions[0].fit, 'too-big');
 });
 
+test('catalog on_this_pc does-not-fit string maps to too-big even with a low fit_gb', () => {
+  const generations = buildGenerations(nativeWith([
+    family({
+      family: 'qwen',
+      title: 'Qwen3.8-Flash-Next',
+      sizes: [
+        { id: 'q2_0', model: 'Q2_0', download_gb: 10, fit_gb: 8, on_this_pc: 'does not fit' },
+        { id: 'iq2_xs', model: 'IQ2_XS', download_gb: 10, fit_gb: 8, on_this_pc: 'Does not fit (older Control)' },
+      ],
+    }),
+  ]), 20);
+  assert.deepEqual(generations[0].versions.map((version) => version.fit), ['too-big', 'too-big']);
+});
+
 test('catalog rows derive installed, ready, instanceId, newest job, and needsNewerEngine', () => {
   const native = nativeWith([
     family({

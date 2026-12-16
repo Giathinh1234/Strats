@@ -103,6 +103,7 @@ function sourceLabel(family: HostCatalogFamily): string {
 
 function fitFromGb(gb: number | null | undefined, onThisPc?: boolean | string | null): ModelInfo['fit'] {
   if (onThisPc === false) return 'too-big';
+  if (typeof onThisPc === 'string' && onThisPc.trim().toLowerCase().startsWith('does not fit')) return 'too-big';
   if (typeof gb !== 'number' || !Number.isFinite(gb)) return 'fits';
   if (gb <= 12) return 'fits';
   if (gb <= 17) return 'tight';
