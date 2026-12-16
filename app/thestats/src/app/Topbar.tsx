@@ -26,6 +26,10 @@ export function Topbar({ onPalette }: { onPalette: () => void }) {
       </div>
       <div className="topbar__actions">
         <Badge tone={live ? 'accent' : 'muted'} dot>{live ? 'Live' : telemetry.source === 'offline' ? 'Host offline' : 'Demo data'}</Badge>
+        <a className="btn btn--ghost btn--sm" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer" title="Report an issue or suggestion">
+          <Icon name="alert" size={15} />
+          <span>Report / Suggestion</span>
+        </a>
         <button type="button" className="cmdbtn" onClick={onPalette} aria-label="Open command palette">
           <Icon name="search" size={16} />
           <span>Search</span>

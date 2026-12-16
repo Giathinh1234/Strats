@@ -73,10 +73,13 @@ export function Sidebar() {
       </div>
 
       <div className="sidebar__foot">
+        <a className="icon-btn" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer" aria-label="Report issue or suggestion" title="Report issue / suggestion">
+          <Icon name="alert" size={18} />
+        </a>
         <button type="button" className="icon-btn" aria-label={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}>
           <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        {!collapsed ? <span className="sidebar__version">v0.1.1 · fork</span> : null}
+        {!collapsed ? <span className="sidebar__version">v0.1.2 · fork</span> : null}
         {!collapsed ? <span className={`sidebar__pressure sidebar__pressure--${pressureTone}`}>{pressure}</span> : null}
       </div>
     </aside>

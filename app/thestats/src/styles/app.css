@@ -276,6 +276,7 @@
 .composer__hint { margin-top: 6px; text-align: center; font-size: 10px; color: var(--st-ink-muted); }
 
 /* ---------- models ---------- */
+.model-categories { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .models-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, .9fr); gap: 14px; align-items: start; }
 .models-list { display: flex; flex-direction: column; gap: 12px; }
 .model-card { padding: 16px; }

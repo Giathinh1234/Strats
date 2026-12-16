@@ -106,6 +106,7 @@ export function ModelsScreen() {
   const riskyContext = qwen4ContextRisk(qwen4Context);
   const { guard, setGuard } = useMachineGuardState();
   const [context, setContext] = useState('262144');
+  const [modelCategory, setModelCategory] = useState('all');
 
   const decodeRef = useRef(telemetry.decodeTps);
   decodeRef.current = telemetry.decodeTps;
@@ -282,6 +283,22 @@ export function ModelsScreen() {
     }
   };
 
+  const categoryOf = (family: string) => {
+    const f = family.toLowerCase();
+    if (f.includes('qwen4')) return 'qwen4';
+    if (f.includes('qwen3.8') || f.includes('qwen38')) return 'qwen3.8-flash-next';
+    return family.trim() || 'other';
+  };
+  const categoryLabel = (value: string) => value === 'qwen4' ? 'Qwen4' : value === 'qwen3.8-flash-next' ? 'Qwen3.8 Flash Next' : value;
+  const coreCategories = ['qwen4', 'qwen3.8-flash-next'];
+  const categoryOptions = [
+    { value: 'all', label: 'All' },
+    ...coreCategories.map((v) => ({ value: v, label: categoryLabel(v) })),
+    ...Array.from(new Set(models.map((m) => categoryOf(m.family)))).filter((v) => !coreCategories.includes(v)).map((v) => ({ value: v, label: categoryLabel(v) })),
+  ];
+  const visibleModels = modelCategory === 'all' ? models : models.filter((m) => categoryOf(m.family) === modelCategory);
+  const showQwen4 = modelCategory === 'all' || modelCategory === 'qwen4';
+
   return (
     <div className="screen models">
       <header className="hero">
@@ -297,9 +314,14 @@ export function ModelsScreen() {
         </div>
       </header>
 
+      <div className="model-categories">
+        <Segmented ariaLabel="Model category" value={modelCategory} onChange={setModelCategory} wrap options={categoryOptions} />
+        <p className="fine">{modelCategory === 'all' ? 'Every family in one list. Choose a tab to see only that family and its variations.' : `${categoryLabel(modelCategory)} variations installed or available here.`}</p>
+      </div>
+
       <div className="models-grid">
         <div className="models-list">
-          {qwen4?.present ? (
+          {showQwen4 && qwen4?.present ? (
             <Card className={`model-card ${qwen4.running ? 'is-loaded' : ''}`.trim()}>
               <div className="model-card__head">
                 <div className="model-card__mark"><Icon name="chip" size={22} /></div>
@@ -384,7 +406,14 @@ export function ModelsScreen() {
               </div>
             </Card>
           ) : null}
-          {models.map((model) => (
+          {models.length > 0 && visibleModels.length === 0 && !(showQwen4 && qwen4?.present) ? (
+            <Card>
+              <CardHead title={`No ${categoryLabel(modelCategory)} models here`} hint="Choose another family or All" icon={<Icon name="models" size={18} />} />
+              <p className="fine">Nothing in this category is installed or listed by the host right now.</p>
+              <div className="model-card__actions"><Button variant="secondary" size="sm" icon="refresh" onClick={() => setModelCategory('all')}>Show all models</Button></div>
+            </Card>
+          ) : null}
+          {visibleModels.map((model) => (
             <Card key={model.id} className={`model-card ${model.loaded ? 'is-loaded' : ''}`.trim()}>
               <div className="model-card__head">
                 <div className="model-card__mark"><Icon name="chip" size={22} /></div>

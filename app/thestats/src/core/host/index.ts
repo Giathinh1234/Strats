@@ -7,6 +7,23 @@
  */
 export { HostError } from './client';
 export { hostHealth, type HostHealth } from './health';
+
+export interface ComponentUpdateCheck {
+  checkedAt?: string;
+  strata?: { installedVersion?: string | null; latestVersion?: string; status?: string; message?: string; details?: string; canInstall?: boolean; installPathWarning?: string | null };
+  engine?: { installedVersion?: string | null; latestVersion?: string; status?: string; message?: string; details?: string; canInstall?: boolean; retry?: boolean };
+}
+export async function checkAppUpdates(): Promise<ComponentUpdateCheck | null> {
+  try {
+    const { get } = await import('./client');
+    return await get<ComponentUpdateCheck>('/api/updates/check', 15000);
+  } catch { return null; }
+}
+export async function startAppUpdate(seamless = true): Promise<any> {
+  const { send } = await import('./client');
+  return send('POST', '/api/native/operations', { kind: 'update-strata', args: { seamless } });
+}
+
 export { chooseSetupLink, setupLinkState, type SetupLinkMode, type SetupLinkState } from './setup';
 export { deleteChat, listChats, readChat, saveChat, type HostChatFile, type HostChatMeta } from './chats';
 export {

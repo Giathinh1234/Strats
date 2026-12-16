@@ -1,9 +1,9 @@
 {
   "name": "the-stats",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
-  "description": "The Strats — a modular front end for Strata, with a consent-first thermal monitor.",
+  "description": "The Strats \u2014 a modular front end for Strata, with a consent-first thermal monitor.",
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite",

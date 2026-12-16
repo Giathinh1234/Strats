@@ -11,7 +11,7 @@ import { MachineModeControl } from '../machineguard/MachineModeControl';
 import { CapControl } from '../machineguard/CapControl';
 import { useMachineGuardState } from '../machineguard/useMachineGuardState';
 import { useTelemetry } from '../../core/telemetry';
-import { linkOpenCode, opencodeStatus, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, setMachineGuardSettings, unlinkOpenCode, type OpenCodeStatus, type Qwen4EngineId, type Qwen4Status } from '../../core/host';
+import { checkAppUpdates, linkOpenCode, opencodeStatus, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, setMachineGuardSettings, startAppUpdate, unlinkOpenCode, type ComponentUpdateCheck, type OpenCodeStatus, type Qwen4EngineId, type Qwen4Status } from '../../core/host';
 import type { Theme } from '../../core/types';
 
 const ENGINE_PRESENTATION: Record<string, { blurb: string; supports: string[] }> = {
@@ -55,10 +55,21 @@ export function SettingsScreen() {
 
   const [ocStatus, setOcStatus] = useState<OpenCodeStatus | null>(null);
   const [ocBusy, setOcBusy] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<ComponentUpdateCheck | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateNote, setUpdateNote] = useState('');
 
   useEffect(() => {
     let cancelled = false;
     void opencodeStatus().then((s) => { if (!cancelled && s) setOcStatus(s); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const auto = localStorage.getItem('strats.autoUpdateCheck') !== '0';
+    if (!auto) return;
+    void checkAppUpdates().then((r) => { if (!cancelled && r) setUpdateCheck(r); });
     return () => { cancelled = true; };
   }, []);
 
@@ -123,6 +134,49 @@ export function SettingsScreen() {
     }
   };
 
+  const checkUpdatesNow = async () => {
+    setUpdateBusy(true);
+    setUpdateNote('Checking for updates…');
+    try {
+      const r = await checkAppUpdates();
+      setUpdateCheck(r);
+      const s = r?.strata;
+      setUpdateNote(s?.message ?? 'Update check finished.');
+      if (s?.status === 'available') toast(s.message ?? 'A new version is available.', 'info');
+      else toast(s?.message ?? 'Update check finished.', 'success');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Update check failed.';
+      setUpdateNote(msg);
+      toast(msg, 'danger');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const installUpdateNow = async () => {
+    setUpdateBusy(true);
+    setUpdateNote('Starting update (seamless)… the app will restart if an app update is installed.');
+    try {
+      await startAppUpdate(true);
+      toast('Update started. Follow progress in the app; it may restart when finished.', 'success');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not start the update.';
+      setUpdateNote(msg);
+      toast(msg, 'danger');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const autoUpdate = localStorage.getItem('strats.autoUpdateCheck') !== '0';
+  const toggleAutoUpdate = () => {
+    const next = localStorage.getItem('strats.autoUpdateCheck') === '0' ? '1' : '0';
+    localStorage.setItem('strats.autoUpdateCheck', next);
+    toast(next === '1' ? 'Auto update check on launch enabled.' : 'Auto update check on launch disabled.', 'info');
+    // force rerender by touching note
+    setUpdateNote(next === '1' ? 'Auto check enabled for next launch.' : 'Auto check disabled.');
+  };
+
   const reset = () => {
     try { localStorage.removeItem('thestats.prefs.v1'); } catch { /* ignore */ }
     window.location.reload();
@@ -139,6 +193,29 @@ export function SettingsScreen() {
       </header>
 
       <div className="settings-grid">
+        <Card className="update-card">
+          <CardHead
+            title="Updates"
+            hint="The Strats v0.1.2 · fork"
+            icon={<Icon name="refresh" size={18} />}
+            action={<Badge tone={updateCheck?.strata?.status === 'available' ? 'warn' : updateCheck?.strata?.status === 'current' ? 'accent' : 'muted'} dot>{updateCheck?.strata?.status === 'available' ? 'update available' : updateCheck?.strata?.status === 'current' ? 'up to date' : updateCheck ? 'checked' : 'not checked'}</Badge>}
+          />
+          <p className="fine">
+            Installed: <strong>{updateCheck?.strata?.installedVersion ?? '0.1.2'}</strong>
+            {updateCheck?.strata?.latestVersion ? <> · Latest: <strong>{updateCheck.strata.latestVersion}</strong></> : null}
+          </p>
+          {updateCheck?.strata?.message ? <p className="fine">{updateCheck.strata.message}</p> : <p className="fine">Checks the signed app feed and Strata components. Auto-check on launch is {autoUpdate ? 'on' : 'off'}.</p>}
+          {updateCheck?.strata?.installPathWarning ? <p className="fine">{String(updateCheck.strata.installPathWarning)}</p> : null}
+          {updateNote ? <p className="fine">{updateNote}</p> : null}
+          <div className="row-actions">
+            <Button variant="secondary" icon="refresh" loading={updateBusy} onClick={() => void checkUpdatesNow()}>Check for updates</Button>
+            <Button variant="primary" icon="download" loading={updateBusy} disabled={!updateCheck?.strata?.canInstall} onClick={() => void installUpdateNow()}>Update Strata</Button>
+            <Button variant="ghost" icon="shield" onClick={toggleAutoUpdate}>{autoUpdate ? 'Auto-check: on' : 'Auto-check: off'}</Button>
+            <a className="btn btn--ghost" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer"><Icon name="alert" size={16} /> Report issue / suggestion</a>
+          </div>
+          <p className="fine">Updates install only when you press Update. Engine/model/component updates use the existing Strata updater; app updates use the signed desktop feed. If the shell updater is unavailable in this build, component updates still work.</p>
+        </Card>
+
         <Card>
           <CardHead title="Appearance" hint="The whole shell follows this" icon={<Icon name="sun" size={18} />} />
           <Field label="Theme" hint="System follows macOS. The choice is saved in this browser.">
