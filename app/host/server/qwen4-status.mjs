@@ -1034,12 +1034,61 @@ async function streamQwen4ChatRun({ messages, maxNew = 1024, onDelta, signal, to
  * Client abort (Ctrl-C in tstrat) stops the stream immediately, but the
  * generation keeps draining in the background so token lines never leak
  * into the next reply — the queue releases only at DONE.
+ *
+ * loop (1-4, default 1): iterative self-refine passes for harder tasks.
+ * Intermediate passes generate silently; only the final pass streams
+ * deltas. This reuses the resident engine (no extra spawn, no extra SSD
+ * reads beyond normal generation) so decode speed stays at engine rate.
  */
-export async function streamQwen4Chat({ messages, maxNew = 1024, onDelta, signal, tools, onToolCall } = {}) {
+export async function streamQwen4Chat({ messages, maxNew = 1024, loop = 1, onDelta, onStatus, signal, tools, onToolCall } = {}) {
   if (!serveChild || serveChild.killed || serveChild.exitCode !== null) {
     throw new Error('Qwen4 is not running in this app session — launch it first (/launch qwen4), then just type to chat.');
   }
-  const run = () => streamQwen4ChatRun({ messages, maxNew, onDelta, signal, tools, onToolCall });
+  const passes = Math.max(1, Math.min(4, Math.floor(Number(loop) || 1)));
+  // Safety: cap generation size per pass (protects long runaway loops) and
+  // keep intermediate drafts bounded so loop cost stays predictable.
+  const cap = Math.max(64, Math.min(4096, Math.floor(Number(maxNew) || 1024)));
+  const draftCap = Math.min(cap, 768);
+  const run = async () => {
+    let msgs = Array.isArray(messages) ? messages : [];
+    let last = '';
+    for (let i = 0; i < passes; i++) {
+      if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      // Safety: before non-first passes, stop if the system swap is already
+      // in the danger zone (same spirit as engine-spawn guard: avoid pressure).
+      if (i > 0) {
+        try {
+          const { stdout } = await execFileP('sysctl', ['vm.swapusage'], { timeout: 2000 });
+          const m = String(stdout).match(/used = ([0-9.]+)M/);
+          const usedMb = m ? Number(m[1]) : 0;
+          if (usedMb >= 1600) throw new Error(`Swap is high (${usedMb.toFixed(0)} MB used) — stopping the loop to protect the system. The last draft is kept.`);
+        } catch (e) {
+          if (String(e?.message || '').includes('Swap is high')) throw e;
+          /* if swap check fails, continue — don't block on a probe error */
+        }
+      }
+      const final = i === passes - 1;
+      if (!final) onStatus?.({ type: 'status', phase: 'refining', pass: i + 1, passes, text: `Refining draft (${i + 1}/${passes})…` });
+      else if (passes > 1) onStatus?.({ type: 'status', phase: 'refining', pass: i + 1, passes, text: `Writing final answer (${i + 1}/${passes})…` });
+      const text = await streamQwen4ChatRun({
+        messages: msgs,
+        maxNew: final ? cap : draftCap,
+        onDelta: final ? onDelta : undefined,
+        signal,
+        tools: final ? tools : undefined,
+        onToolCall: final ? onToolCall : undefined,
+      });
+      last = typeof text === 'string' ? text : '';
+      if (!final) {
+        msgs = [
+          ...msgs,
+          { role: 'assistant', content: last },
+          { role: 'user', content: 'Review your previous answer carefully. Fix mistakes, missing steps, and unclear reasoning. Then give only the improved final answer.' },
+        ];
+      }
+    }
+    return last;
+  };
   const p = qwen4GenChain.then(run, run);
   qwen4GenChain = p.catch(() => {});
   if (!signal) return p;

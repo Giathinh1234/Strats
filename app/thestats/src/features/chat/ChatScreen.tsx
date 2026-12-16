@@ -108,6 +108,11 @@ function Message({ message, onCopy, copied }: { message: ChatMessage; onCopy: (m
   );
 }
 
+const QWEN4_LOOP_KEY = 'strats.qwen4.loop';
+function readQwen4Loop(): number {
+  try { const n = Number(localStorage.getItem(QWEN4_LOOP_KEY)); return n >= 2 && n <= 4 ? Math.floor(n) : 1; } catch { return 1; }
+}
+
 export function ChatScreen() {
   const { toast } = useApp();
   const { telemetry } = useTelemetry();
@@ -118,6 +123,7 @@ export function ChatScreen() {
   const [copied, setCopied] = useState<string | null>(null);
   const [hostLive, setHostLive] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [qwen4Loop, setQwen4Loop] = useState<number>(readQwen4Loop);
   const thread = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const abort = useRef<AbortController | null>(null);
@@ -433,7 +439,7 @@ export function ChatScreen() {
         }
       };
       if (useQwen4) {
-        await streamQwen4Chat({ message: text, history }, onFrame, controller.signal);
+        await streamQwen4Chat({ message: text, history, loop: qwen4Loop }, onFrame, controller.signal);
       } else {
         await streamChat({ sessionId: session.id, message: text, history, nativeModelId, thinking: 'Medium' }, onFrame, controller.signal);
       }
@@ -572,6 +578,25 @@ export function ChatScreen() {
               <div className="composer__tools">
                 <button type="button" className="icon-btn" aria-label="Attach a file" title="Attachments are not wired yet" disabled><Icon name="plus" size={17} /></button>
                 <span className="composer__model"><Icon name="chip" size={14} /> {modelName}</span>
+                <label className="composer__model" title="Qwen4 self-refine passes: 1 = normal (fastest), 2-4 = draft then refine for harder tasks. Uses the resident engine (no extra model load); more passes take longer but can improve quality.">
+                  <Icon name="refresh" size={14} />
+                  <span>Loop</span>
+                  <select
+                    className="select"
+                    aria-label="Qwen4 answer loop passes"
+                    value={qwen4Loop}
+                    onChange={(event) => {
+                      const n = Math.max(1, Math.min(4, Math.floor(Number(event.target.value) || 1)));
+                      setQwen4Loop(n);
+                      try { localStorage.setItem(QWEN4_LOOP_KEY, String(n)); } catch { /* ignore */ }
+                    }}
+                  >
+                    <option value={1}>Off</option>
+                    <option value={2}>2 passes</option>
+                    <option value={3}>3 passes</option>
+                    <option value={4}>4 passes</option>
+                  </select>
+                </label>
               </div>
               {streaming ? (
                 <Button variant="secondary" size="sm" icon="stop" onClick={stop}>Stop</Button>

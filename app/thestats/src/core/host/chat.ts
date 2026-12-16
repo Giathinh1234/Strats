@@ -59,6 +59,8 @@ export interface Qwen4ChatRequest {
   message: string;
   history: Array<{ role: string; content: string }>;
   maxNew?: number;
+  /** 1-4 self-refine passes (Qwen4 sidecar only). Default 1 = single pass. */
+  loop?: number;
 }
 
 /** POST `/api/qwen4/chat` (the resident custom-engine sidecar) — same NDJSON
@@ -69,6 +71,7 @@ export async function streamQwen4Chat(request: Qwen4ChatRequest, onFrame: (frame
     message: request.message,
     history: request.history,
     ...(request.maxNew ? { maxNew: request.maxNew } : {}),
+    ...(request.loop && request.loop > 1 ? { loop: request.loop } : {}),
   }, onFrame, signal);
 }
 

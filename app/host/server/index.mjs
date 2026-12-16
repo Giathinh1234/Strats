@@ -1824,7 +1824,9 @@ async function api(req, res, path, method, url) {
       const text = await streamQwen4Chat({
         messages,
         maxNew: Number(body?.maxNew) || 1024,
+        loop: Number(body?.loop) || 1,
         onDelta: (t) => send({ type: 'delta', text: t }),
+        onStatus: (s) => send(s),
         signal: ac.signal,
       });
       send({ type: 'done', text });
