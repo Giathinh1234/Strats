@@ -3,6 +3,7 @@ import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
 import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { buildGenerations } from './modelCatalog';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -92,10 +93,12 @@ function mapModels(library: HostModels | null, native: HostNativeState | null, d
 export function ModelsScreen() {
   const { settings, toast } = useApp();
   const { telemetry } = useTelemetry();
-  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [_models, setModels] = useState<ModelInfo[]>([]);
+  void _models;
   const [hostLive, setHostLive] = useState(false);
   const [loading, setLoading] = useState<string | null>(null);
   const [loadLabel, setLoadLabel] = useState('');
+  void loadLabel;
   const [unloading, setUnloading] = useState<string | null>(null);
   const [qwen4, setQwen4] = useState<Qwen4Status | null>(null);
   const [qwen4Variant, setQwen4Variant] = useState<Qwen4Variant>('a');
@@ -106,7 +109,8 @@ export function ModelsScreen() {
   const riskyContext = qwen4ContextRisk(qwen4Context);
   const { guard, setGuard } = useMachineGuardState();
   const [context, setContext] = useState('262144');
-  const [modelCategory, setModelCategory] = useState('all');
+  const [selectedGeneration, setSelectedGeneration] = useState('qwen4');
+  const [nativeFromState, setNativeFromState] = useState<HostNativeState | null>(null);
 
   const decodeRef = useRef(telemetry.decodeTps);
   decodeRef.current = telemetry.decodeTps;
@@ -116,10 +120,12 @@ export function ModelsScreen() {
     if (!health) {
       setHostLive(false);
       setModels(DEMO_MODELS);
+      setNativeFromState(null);
       return;
     }
     setHostLive(true);
     const [library, native] = await Promise.all([listModels(), nativeState()]);
+    setNativeFromState(native);
     // Both reads failed: keep the honest empty state (with Retry) rather
     // than demo rows pretending a model is loaded.
     setModels(library || native ? mapModels(library, native, decodeRef.current) : []);
@@ -283,21 +289,10 @@ export function ModelsScreen() {
     }
   };
 
-  const categoryOf = (family: string) => {
-    const f = family.toLowerCase();
-    if (f.includes('qwen4')) return 'qwen4';
-    if (f.includes('qwen3.8') || f.includes('qwen38')) return 'qwen3.8-flash-next';
-    return family.trim() || 'other';
-  };
-  const categoryLabel = (value: string) => value === 'qwen4' ? 'Qwen4' : value === 'qwen3.8-flash-next' ? 'Qwen3.8 Flash Next' : value;
-  const coreCategories = ['qwen4', 'qwen3.8-flash-next'];
-  const categoryOptions = [
-    { value: 'all', label: 'All' },
-    ...coreCategories.map((v) => ({ value: v, label: categoryLabel(v) })),
-    ...Array.from(new Set(models.map((m) => categoryOf(m.family)))).filter((v) => !coreCategories.includes(v)).map((v) => ({ value: v, label: categoryLabel(v) })),
-  ];
-  const visibleModels = modelCategory === 'all' ? models : models.filter((m) => categoryOf(m.family) === modelCategory);
-  const showQwen4 = modelCategory === 'all' || modelCategory === 'qwen4';
+  const generations = buildGenerations(nativeFromState, decodeRef.current, hostLive ? undefined : DEMO_MODELS);
+  const activeGeneration = generations.find((g) => g.id === selectedGeneration) ?? generations[0] ?? null;
+  const activeGenerationId = activeGeneration?.id ?? selectedGeneration;
+  const showQwen4LocalPack = activeGenerationId === 'qwen4' && Boolean(qwen4?.present);
 
   return (
     <div className="screen models">
@@ -315,29 +310,43 @@ export function ModelsScreen() {
       </header>
 
       <div className="model-categories">
-        <Segmented ariaLabel="Model category" value={modelCategory} onChange={setModelCategory} wrap options={categoryOptions} />
-        <p className="fine">{modelCategory === 'all' ? 'Every family in one list. Choose a tab to see only that family and its variations.' : `${categoryLabel(modelCategory)} variations installed or available here.`}</p>
+        <div className="generation-tabs" role="tablist" aria-label="Model generations">
+          {generations.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              role="tab"
+              aria-selected={activeGenerationId === g.id}
+              className={`generation-tab${activeGenerationId === g.id ? ' is-active' : ''}`}
+              data-generation={g.id}
+              onClick={() => setSelectedGeneration(g.id)}
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
+        <p className="fine">{activeGeneration ? `${activeGeneration.label} versions available or installed on this Mac.` : 'No model generations to show yet.'}</p>
       </div>
 
       <div className="models-grid">
         <div className="models-list">
-          {showQwen4 && qwen4?.present ? (
-            <Card className={`model-card ${qwen4.running ? 'is-loaded' : ''}`.trim()}>
+          {showQwen4LocalPack ? (
+            <Card className={`model-card local-pack-card ${qwen4?.running ? 'is-loaded' : ''}`.trim()}>
               <div className="model-card__head">
                 <div className="model-card__mark"><Icon name="chip" size={22} /></div>
                 <div className="model-card__title">
                   <h2>Qwen4-35B-A3B</h2>
-                  <p>Custom q4_lite engine · {qwen4.quant === 'q4k' ? 'UD-Q4_K_XL' : 'UD-Q2_K_XL'} · 27.7 GB</p>
+                  <p>Custom q4_lite engine · {qwen4?.quant === 'q4k' ? 'UD-Q4_K_XL' : 'UD-Q2_K_XL'} · 27.7 GB</p>
                 </div>
-                {qwen4.running ? <Badge tone="accent" dot>running</Badge> : <Badge tone="neutral">not running</Badge>}
+                {qwen4?.running ? <Badge tone="accent" dot>running</Badge> : <Badge tone="neutral">not running</Badge>}
               </div>
               <p className="model-card__note">Not a Control model — it runs through the standalone Metal engine against the local pack, streaming experts from SSD (about 20 tok/s on varied text, 47 tok/s on predictable text at 32k on this Mac). Launch starts it from here and Stop ends it; once it is running, Chat answers through it automatically.</p>
               <div className="model-card__stats">
-                <div><span>Context</span><strong>{qwen4.running?.contextMax ? tok(qwen4.running.contextMax) : `${tok(qwen4Context)} run`}</strong></div>
-                <div><span>Decode</span><strong>{qwen4.running ? `${fmt(telemetry.decodeTps, 1)} tok/s` : 'not running'}</strong></div>
-                <div><span>Engine</span><strong>{qwen4.engine ? 'q4_lite found' : 'engine missing'}</strong></div>
+                <div><span>Context</span><strong>{qwen4?.running?.contextMax ? tok(qwen4.running.contextMax) : `${tok(qwen4Context)} run`}</strong></div>
+                <div><span>Decode</span><strong>{qwen4?.running ? `${fmt(telemetry.decodeTps, 1)} tok/s` : 'not running'}</strong></div>
+                <div><span>Engine</span><strong>{qwen4?.engine ? 'q4_lite found' : 'engine missing'}</strong></div>
               </div>
-              {qwen4.running ? null : (
+              {qwen4?.running ? null : (
                 <>
                   <Segmented
                     ariaLabel="Qwen4 launch variant"
@@ -388,7 +397,7 @@ export function ModelsScreen() {
                 </>
               )}
               <div className="model-card__actions">
-                {qwen4.running ? (
+                {qwen4?.running ? (
                   <Button variant="ghost" size="sm" icon="stop" loading={stoppingQwen4} onClick={() => void stopQwen4Engine()}>Stop engine</Button>
                 ) : (
                   <Button variant="primary" size="sm" icon="play" loading={launchingQwen4} onClick={requestQwen4Launch}>Launch Qwen4</Button>
@@ -397,7 +406,8 @@ export function ModelsScreen() {
               </div>
             </Card>
           ) : null}
-          {hostLive && models.length === 0 ? (
+
+          {hostLive && !activeGeneration && generations.length === 0 ? (
             <Card>
               <CardHead title="No models to show" hint="The App Host answered, but the library read came back empty" icon={<Icon name="chip" size={18} />} />
               <p className="fine">Control may still be starting, or the read timed out while a model loads. Nothing here is demo data — retry when it settles.</p>
@@ -406,42 +416,70 @@ export function ModelsScreen() {
               </div>
             </Card>
           ) : null}
-          {models.length > 0 && visibleModels.length === 0 && !(showQwen4 && qwen4?.present) ? (
-            <Card>
-              <CardHead title={`No ${categoryLabel(modelCategory)} models here`} hint="Choose another family or All" icon={<Icon name="models" size={18} />} />
-              <p className="fine">Nothing in this category is installed or listed by the host right now.</p>
-              <div className="model-card__actions"><Button variant="secondary" size="sm" icon="refresh" onClick={() => setModelCategory('all')}>Show all models</Button></div>
+
+          {activeGeneration ? (
+            <Card className="model-card">
+              <CardHead
+                title={<span className="generation-title">{activeGeneration.label}</span>}
+                hint={`${activeGeneration.versions.length} version${activeGeneration.versions.length === 1 ? '' : 's'} · pick one to install or use`}
+                icon={<Icon name="models" size={18} />}
+              />
+              <p className="fine">Versions come from the trusted Control catalog. Installed versions can be used now; missing versions can be downloaded from Hugging Face through Control.</p>
+              <div className="version-list">
+                {activeGeneration.versions.map((version) => {
+                  const job = version.job;
+                  const active = job?.state === 'running' || job?.state === 'queued';
+                  const failed = job?.state === 'error';
+                  const status = active
+                    ? (job?.summary || 'Working…')
+                    : failed
+                      ? (job?.error || job?.summary || 'Failed')
+                      : version.installed
+                        ? (version.ready ? 'Installed and ready' : 'Installed')
+                        : version.needsNewerEngine
+                          ? 'Needs newer engine'
+                          : 'Not installed';
+                  const actionLabel = active ? 'Installing…' : version.installed ? 'Use now' : 'Install';
+                  const disabled = active || (version.installed ? !hostLive : !hostLive);
+                  return (
+                    <div key={version.key} className={`version-card${version.installed ? ' is-installed' : ''}${active ? ' is-busy' : ''}`.trim()}>
+                      <div className="version-card__main">
+                        <div className="version-card__title-row">
+                          <strong className="version-card__name">{version.label}</strong>
+                          <span className="version-card__source">{version.source}</span>
+                          <Badge tone={version.installed ? 'accent' : version.fit === 'too-big' ? 'warn' : 'neutral'}>
+                            {version.installed ? 'installed' : fitLabel(version.fit)}
+                          </Badge>
+                        </div>
+                        <p className="version-card__about">{version.about || `${version.familyTitle || version.generationLabel} version`}</p>
+                        <div className="version-card__meta">
+                          <span>{version.downloadGb ? `${version.downloadGb.toFixed(1)} GB` : 'size unknown'}</span>
+                          <span className={`version-card__state${failed ? ' is-error' : ''}`}>{status}</span>
+                        </div>
+                      </div>
+                      <div className="version-card__actions">
+                        {version.installed ? (
+                          <>
+                            <Button variant="primary" size="sm" icon="play" disabled={disabled || loading === version.id} loading={loading === version.id} onClick={() => void load({ id: version.id, name: version.label, family: version.generationLabel, quant: version.model, sizeGb: version.downloadGb, context: 32768, tps: 0, loaded: false, instanceId: version.instanceId, installed: true, fit: version.fit, note: version.about } as ModelInfo)}>Use now</Button>
+                            {version.instanceId ? <Button variant="ghost" size="sm" loading={unloading === version.id} onClick={() => void unload({ id: version.id, name: version.label, family: version.generationLabel, quant: version.model, sizeGb: version.downloadGb, context: 32768, tps: 0, loaded: true, instanceId: version.instanceId, installed: true, fit: version.fit, note: version.about } as ModelInfo)}>Unload</Button> : null}
+                          </>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={active ? undefined : 'download'}
+                            disabled={disabled || version.needsNewerEngine}
+                            loading={active}
+                            onClick={() => toast(version.needsNewerEngine ? `${version.label} needs a newer engine before it can be installed.` : `Install is wired in the next step. ${version.label} can be downloaded through Control.`, 'info')}
+                          >{version.needsNewerEngine ? 'Needs newer engine' : actionLabel}</Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </Card>
           ) : null}
-          {visibleModels.map((model) => (
-            <Card key={model.id} className={`model-card ${model.loaded ? 'is-loaded' : ''}`.trim()}>
-              <div className="model-card__head">
-                <div className="model-card__mark"><Icon name="chip" size={22} /></div>
-                <div className="model-card__title">
-                  <h2>{model.name}</h2>
-                  <p>{model.family} · {model.quant} · {model.sizeGb.toFixed(1)} GB</p>
-                </div>
-                {model.loaded ? <Badge tone="accent" dot>loaded</Badge> : <Badge tone={model.fit === 'fits' ? 'neutral' : 'warn'}>{fitLabel(model.fit)}</Badge>}
-              </div>
-              <p className="model-card__note">{model.note}</p>
-              <div className="model-card__stats">
-                <div><span>Context</span><strong>{tok(model.context)}</strong></div>
-                <div><span>Decode</span><strong>{model.loaded ? `${fmt(telemetry.decodeTps, 1)} tok/s` : model.tps ? `${fmt(model.tps, 1)} tok/s` : 'not loaded'}</strong></div>
-                <div><span>Plan</span><strong>{model.fit === 'tight' ? 'tight fit' : fitLabel(model.fit)}</strong></div>
-              </div>
-              <div className="model-card__actions">
-                {model.loaded ? (
-                  <>
-                    <Button variant="secondary" size="sm" icon="chat" onClick={() => toast('Open Chat from the sidebar to use the loaded model.', 'info')}>Chat</Button>
-                    <Button variant="ghost" size="sm" loading={unloading === model.id} onClick={() => void unload(model)}>Unload</Button>
-                  </>
-                ) : (
-                  <Button variant="primary" size="sm" icon="play" loading={loading === model.id} onClick={() => void load(model)}>Load</Button>
-                )}
-                {loading === model.id && loadLabel ? <p className="fine model-card__loadlabel">{loadLabel}</p> : null}
-              </div>
-            </Card>
-          ))}
         </div>
 
         <div className="models-side">

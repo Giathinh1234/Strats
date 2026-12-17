@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "thermal": "node server/thermal.mjs",
     "start": "node server/serve.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "probe:models": "node scripts/models-browser-probe.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",
