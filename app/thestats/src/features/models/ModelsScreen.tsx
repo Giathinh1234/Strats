@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
-import { hostHealth, launchQwen4, listModels, loadNativeModel, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
-import { buildGenerations } from './modelCatalog';
+import { cancelNativeOperation, hostHealth, installNativeModel, launchQwen4, listModels, loadNativeModel, machineGuardState, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { buildGenerations, loadPolicy, type ModelVersion } from './modelCatalog';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -91,7 +91,7 @@ function mapModels(library: HostModels | null, native: HostNativeState | null, d
 }
 
 export function ModelsScreen() {
-  const { settings, toast } = useApp();
+  const { settings, toast, navigate } = useApp();
   const { telemetry } = useTelemetry();
   const [_models, setModels] = useState<ModelInfo[]>([]);
   void _models;
@@ -100,6 +100,8 @@ export function ModelsScreen() {
   const [loadLabel, setLoadLabel] = useState('');
   void loadLabel;
   const [unloading, setUnloading] = useState<string | null>(null);
+  const [installing, setInstalling] = useState<Record<string, { jobId?: string; summary?: string }>>({});
+  const installPolls = useRef<Record<string, number>>({});
   const [qwen4, setQwen4] = useState<Qwen4Status | null>(null);
   const [qwen4Variant, setQwen4Variant] = useState<Qwen4Variant>('a');
   const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(262144);
@@ -218,49 +220,87 @@ export function ModelsScreen() {
   // total weights are not the working set). The verdict is therefore
   // simply "Fine"; the numbers stay visible as a guide, not a wall.
 
-  const load = async (model: ModelInfo) => {
-    if (model.loaded || loading) return;
-    if (model.installed === false) {
-      toast('Install this model in the terminal first; the app and the terminal share one model folder.', 'info');
+  const refreshAfterNativeChange = async () => {
+    const [library, native] = await Promise.all([listModels(), nativeState()]);
+    setNativeFromState(native);
+    setModels(library || native ? mapModels(library, native, decodeRef.current) : []);
+  };
+
+  const useVersion = async (version: ModelVersion, opts: { afterInstall: boolean }) => {
+    const guardNow = await machineGuardState();
+    const policy = loadPolicy(guardNow);
+    if (policy.warning) toast(policy.warning, policy.manualAllowed ? 'warn' : 'danger');
+    if (opts.afterInstall && !policy.autoLoad) {
+      await refreshAfterNativeChange();
       return;
     }
-    if (!hostLive) {
-      toast('The host is offline. Start The Strats to load a model.', 'warn');
-      return;
-    }
-    setLoading(model.id);
-    setLoadLabel(`Starting ${model.name}…`);
+    if (!policy.manualAllowed) return;
+    setLoading(version.id);
+    setLoadLabel(`Starting ${version.label}…`);
     try {
-      const job = await loadNativeModel(model.id) as { id?: string } | null;
-      // Follow the load job to its end so the card says what is happening
-      // (and the user learns the model is usable) instead of a spinner
-      // that stops the moment the job merely starts.
-      const started = Date.now();
-      for (;;) {
-        await new Promise((resolve) => window.setTimeout(resolve, 3000));
-        if (Date.now() - started > 180_000) break;
-        const native = await nativeState();
-        if (!native) continue;
-        const instance = native.instances?.find((item) => item.model === model.id);
-        const current = job?.id ? native.jobs?.find((item) => item.id === job.id) : undefined;
-        const elapsed = Math.round((Date.now() - started) / 1000);
-        setLoadLabel(current?.summary ? `${current.summary} · ${elapsed}s` : `Loading ${model.name}… · ${elapsed}s`);
-        if (instance?.status === 'ready') {
-          toast(`${model.name} is ready. Open Chat to use it.`, 'success');
-          break;
-        }
-        if (current?.state === 'error') {
-          toast(`Load failed: ${current.error ?? current.summary ?? 'the load failed'}`, 'danger');
-          break;
-        }
-      }
-      const [library, native] = await Promise.all([listModels(), nativeState()]);
-      setModels(mapModels(library, native, telemetry.decodeTps));
+      await loadNativeModel(version.id);
+      toast(`${version.label} is ready. Opening Chat.`, 'success');
+      navigate('chat');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The model could not be loaded.', 'danger');
     } finally {
       setLoading(null);
       setLoadLabel('');
+    }
+  };
+
+  const installVersion = async (version: ModelVersion) => {
+    if (!hostLive || installing[version.key]) return;
+    setInstalling((current) => ({ ...current, [version.key]: {} }));
+    installPolls.current[version.key] = 0;
+    try {
+      const op = await installNativeModel(version.family, version.model) as { id?: string } | null;
+      if (op?.id) setInstalling((current) => ({ ...current, [version.key]: { ...current[version.key], jobId: op.id } }));
+      const started = Date.now();
+      for (;;) {
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        installPolls.current[version.key] = (installPolls.current[version.key] ?? 0) + 1;
+        if (Date.now() - started > 20 * 60_000) break;
+        const native = await nativeState();
+        if (!native) continue;
+        setNativeFromState(native);
+        const job = native.jobs?.find((item) => item.id === op?.id || item.model === version.model || item.model === version.id || item.model === version.label);
+        if (job?.state === 'error') {
+          toast(`Install failed: ${job.error ?? job.summary ?? 'the install failed'}`, 'danger');
+          break;
+        }
+        if (job?.summary) {
+          setInstalling((current) => ({ ...current, [version.key]: { ...current[version.key], summary: job.summary ?? undefined } }));
+        }
+        const installed = native.installed?.models?.some((item) => item.model === version.id || item.model === version.model || item.model === version.label);
+        if (installed) {
+          await refreshAfterNativeChange();
+          await useVersion(version, { afterInstall: true });
+          break;
+        }
+        if (job && ['done', 'complete', 'completed', 'succeeded', 'success'].includes(job.state ?? '')) {
+          await refreshAfterNativeChange();
+          await useVersion(version, { afterInstall: true });
+          break;
+        }
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The model could not be installed.', 'danger');
+    } finally {
+      setInstalling((current) => { const next = { ...current }; delete next[version.key]; return next; });
+      delete installPolls.current[version.key];
+    }
+  };
+
+  const cancelInstall = async (version: ModelVersion) => {
+    const jobId = installing[version.key]?.jobId;
+    if (!jobId) return;
+    try {
+      await cancelNativeOperation(jobId);
+      toast(`${version.label} install cancelled.`, 'info');
+      await refreshAfterNativeChange();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The install could not be cancelled.', 'danger');
     }
   };
 
@@ -428,10 +468,12 @@ export function ModelsScreen() {
               <div className="version-list">
                 {activeGeneration.versions.map((version) => {
                   const job = version.job;
-                  const active = job?.state === 'running' || job?.state === 'queued';
+                  const localInstall = installing[version.key];
+                  const active = localInstall != null || job?.state === 'running' || job?.state === 'queued' || job?.state === 'installing';
                   const failed = job?.state === 'error';
+                  const localSummary = localInstall?.summary ?? job?.summary;
                   const status = active
-                    ? (job?.summary || 'Working…')
+                    ? (localSummary || 'Working…')
                     : failed
                       ? (job?.error || job?.summary || 'Failed')
                       : version.installed
@@ -440,7 +482,7 @@ export function ModelsScreen() {
                           ? 'Needs newer engine'
                           : 'Not installed';
                   const actionLabel = active ? 'Installing…' : version.installed ? 'Use now' : 'Install';
-                  const disabled = active || (version.installed ? !hostLive : !hostLive);
+                  const disabled = active || !hostLive;
                   return (
                     <div key={version.key} className={`version-card${version.installed ? ' is-installed' : ''}${active ? ' is-busy' : ''}`.trim()}>
                       <div className="version-card__main">
@@ -460,18 +502,21 @@ export function ModelsScreen() {
                       <div className="version-card__actions">
                         {version.installed ? (
                           <>
-                            <Button variant="primary" size="sm" icon="play" disabled={disabled || loading === version.id} loading={loading === version.id} onClick={() => void load({ id: version.id, name: version.label, family: version.generationLabel, quant: version.model, sizeGb: version.downloadGb, context: 32768, tps: 0, loaded: false, instanceId: version.instanceId, installed: true, fit: version.fit, note: version.about } as ModelInfo)}>Use now</Button>
+                            <Button variant="primary" size="sm" icon="play" disabled={disabled || loading === version.id} loading={loading === version.id} onClick={() => void useVersion(version, { afterInstall: false })}>Use now</Button>
                             {version.instanceId ? <Button variant="ghost" size="sm" loading={unloading === version.id} onClick={() => void unload({ id: version.id, name: version.label, family: version.generationLabel, quant: version.model, sizeGb: version.downloadGb, context: 32768, tps: 0, loaded: true, instanceId: version.instanceId, installed: true, fit: version.fit, note: version.about } as ModelInfo)}>Unload</Button> : null}
                           </>
                         ) : (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={active ? undefined : 'download'}
-                            disabled={disabled || version.needsNewerEngine}
-                            loading={active}
-                            onClick={() => toast(version.needsNewerEngine ? `${version.label} needs a newer engine before it can be installed.` : `Install is wired in the next step. ${version.label} can be downloaded through Control.`, 'info')}
-                          >{version.needsNewerEngine ? 'Needs newer engine' : actionLabel}</Button>
+                          <>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={active ? undefined : 'download'}
+                              disabled={disabled || version.needsNewerEngine}
+                              loading={active}
+                              onClick={() => void installVersion(version)}
+                            >{version.needsNewerEngine ? 'Needs newer engine' : actionLabel}</Button>
+                            {localInstall ? <Button variant="ghost" size="sm" onClick={() => void cancelInstall(version)}>Cancel</Button> : null}
+                          </>
                         )}
                       </div>
                     </div>
