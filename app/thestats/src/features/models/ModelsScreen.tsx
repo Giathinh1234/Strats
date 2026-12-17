@@ -3,7 +3,7 @@ import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
 import { cancelNativeOperation, hostHealth, installNativeModel, launchQwen4, listModels, loadNativeModel, machineGuardState, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
-import { buildGenerations, loadPolicy, type ModelVersion } from './modelCatalog';
+import { buildGenerations, loadPolicy, type ModelGeneration, type ModelVersion } from './modelCatalog';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -102,6 +102,8 @@ export function ModelsScreen() {
   const [unloading, setUnloading] = useState<string | null>(null);
   const [installing, setInstalling] = useState<Record<string, { jobId?: string; summary?: string }>>({});
   const installPolls = useRef<Record<string, number>>({});
+  const cancelInstalls = useRef<Set<string>>(new Set());
+  const installWaits = useRef<Record<string, { timer: number; resolve: () => void }>>({});
   const [qwen4, setQwen4] = useState<Qwen4Status | null>(null);
   const [qwen4Variant, setQwen4Variant] = useState<Qwen4Variant>('a');
   const [qwen4Context, setQwen4Context] = useState<Qwen4Context>(262144);
@@ -153,6 +155,17 @@ export function ModelsScreen() {
     const timer = window.setInterval(() => { void refreshQwen4(); }, 10_000);
     return () => window.clearInterval(timer);
   }, [refreshQwen4]);
+
+  // No install timer may outlive the screen. Resolving the wait lets the
+  // polling loop see the cancellation marker and exit cleanly.
+  useEffect(() => () => {
+    for (const [key, wait] of Object.entries(installWaits.current)) {
+      cancelInstalls.current.add(key);
+      window.clearTimeout(wait.timer);
+      delete installWaits.current[key];
+      wait.resolve();
+    }
+  }, []);
 
   const copyQwen4Command = async () => {
     if (!qwen4?.command) return;
@@ -249,22 +262,46 @@ export function ModelsScreen() {
     }
   };
 
+  const stopInstallWait = (key: string) => {
+    const wait = installWaits.current[key];
+    if (!wait) return;
+    window.clearTimeout(wait.timer);
+    delete installWaits.current[key];
+    wait.resolve();
+  };
+
   const installVersion = async (version: ModelVersion) => {
     if (!hostLive || installing[version.key]) return;
+    cancelInstalls.current.delete(version.key);
     setInstalling((current) => ({ ...current, [version.key]: {} }));
     installPolls.current[version.key] = 0;
     try {
       const op = await installNativeModel(version.family, version.model) as { id?: string } | null;
-      if (op?.id) setInstalling((current) => ({ ...current, [version.key]: { ...current[version.key], jobId: op.id } }));
+      // Only a real, non-empty id identifies the job we started.
+      const jobId = typeof op?.id === 'string' && op.id.trim() ? op.id : undefined;
+      if (jobId) setInstalling((current) => ({ ...current, [version.key]: { ...current[version.key], jobId } }));
+      if (cancelInstalls.current.has(version.key)) return;
       const started = Date.now();
       for (;;) {
-        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        await new Promise<void>((resolve) => {
+          installWaits.current[version.key] = {
+            timer: window.setTimeout(() => { delete installWaits.current[version.key]; resolve(); }, 3000),
+            resolve,
+          };
+        });
+        if (cancelInstalls.current.has(version.key)) break;
         installPolls.current[version.key] = (installPolls.current[version.key] ?? 0) + 1;
         if (Date.now() - started > 20 * 60_000) break;
         const native = await nativeState();
+        if (cancelInstalls.current.has(version.key)) break;
         if (!native) continue;
         setNativeFromState(native);
-        const job = native.jobs?.find((item) => item.id === op?.id || item.model === version.model || item.model === version.id || item.model === version.label);
+        // With an id, follow only that job: `find` would let a stale job for
+        // the same model win, and an id-less job can match an undefined id.
+        // Fall back to model identity only when no id was returned.
+        const job = jobId
+          ? native.jobs?.find((item) => item.id === jobId)
+          : native.jobs?.find((item) => item.model === version.model || item.model === version.id || item.model === version.label);
         if (job?.state === 'error') {
           toast(`Install failed: ${job.error ?? job.summary ?? 'the install failed'}`, 'danger');
           break;
@@ -285,8 +322,11 @@ export function ModelsScreen() {
         }
       }
     } catch (error) {
-      toast(error instanceof Error ? error.message : 'The model could not be installed.', 'danger');
+      if (!cancelInstalls.current.has(version.key)) {
+        toast(error instanceof Error ? error.message : 'The model could not be installed.', 'danger');
+      }
     } finally {
+      stopInstallWait(version.key);
       setInstalling((current) => { const next = { ...current }; delete next[version.key]; return next; });
       delete installPolls.current[version.key];
     }
@@ -294,6 +334,10 @@ export function ModelsScreen() {
 
   const cancelInstall = async (version: ModelVersion) => {
     const jobId = installing[version.key]?.jobId;
+    cancelInstalls.current.add(version.key);
+    stopInstallWait(version.key);
+    setInstalling((current) => { const next = { ...current }; delete next[version.key]; return next; });
+    delete installPolls.current[version.key];
     if (!jobId) return;
     try {
       await cancelNativeOperation(jobId);
@@ -330,7 +374,13 @@ export function ModelsScreen() {
   };
 
   const generations = buildGenerations(nativeFromState, decodeRef.current, hostLive ? undefined : DEMO_MODELS);
-  const activeGeneration = generations.find((g) => g.id === selectedGeneration) ?? generations[0] ?? null;
+  // The Qwen4 local pack is not a Control family. When Control reports other
+  // generations but no qwen4 one, add an empty tab so the sidecar card stays
+  // reachable. Never duplicate a generation Control already provided.
+  const shownGenerations: ModelGeneration[] = qwen4?.present && !generations.some((g) => g.id === 'qwen4')
+    ? [{ id: 'qwen4', label: 'Qwen4', versions: [] }, ...generations]
+    : generations;
+  const activeGeneration = shownGenerations.find((g) => g.id === selectedGeneration) ?? shownGenerations[0] ?? null;
   const activeGenerationId = activeGeneration?.id ?? selectedGeneration;
   const showQwen4LocalPack = activeGenerationId === 'qwen4' && Boolean(qwen4?.present);
 
@@ -351,7 +401,7 @@ export function ModelsScreen() {
 
       <div className="model-categories">
         <div className="generation-tabs" role="tablist" aria-label="Model generations">
-          {generations.map((g) => (
+          {shownGenerations.map((g) => (
             <button
               key={g.id}
               type="button"
@@ -447,7 +497,7 @@ export function ModelsScreen() {
             </Card>
           ) : null}
 
-          {hostLive && !activeGeneration && generations.length === 0 ? (
+          {hostLive && !activeGeneration && shownGenerations.length === 0 ? (
             <Card>
               <CardHead title="No models to show" hint="The App Host answered, but the library read came back empty" icon={<Icon name="chip" size={18} />} />
               <p className="fine">Control may still be starting, or the read timed out while a model loads. Nothing here is demo data — retry when it settles.</p>
@@ -457,7 +507,7 @@ export function ModelsScreen() {
             </Card>
           ) : null}
 
-          {activeGeneration ? (
+          {activeGeneration && activeGeneration.versions.length > 0 ? (
             <Card className="model-card">
               <CardHead
                 title={<span className="generation-title">{activeGeneration.label}</span>}
@@ -515,7 +565,7 @@ export function ModelsScreen() {
                               loading={active}
                               onClick={() => void installVersion(version)}
                             >{version.needsNewerEngine ? 'Needs newer engine' : actionLabel}</Button>
-                            {localInstall ? <Button variant="ghost" size="sm" onClick={() => void cancelInstall(version)}>Cancel</Button> : null}
+                            {localInstall?.jobId ? <Button variant="ghost" size="sm" onClick={() => void cancelInstall(version)}>Cancel</Button> : null}
                           </>
                         )}
                       </div>

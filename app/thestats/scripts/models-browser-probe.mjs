@@ -34,17 +34,31 @@ const baseCatalog = {
   ],
 };
 
-function nativeState({ job, installedIds = ['qwen3.8-flash-next-q2_0'] } = {}) {
+const Q38_INSTALLED = 'qwen3.8-flash-next-q2_0';
+const Q38_MODEL = 'qwen3.8-flash-next-ud-q2_0';
+const healthyGuard = { mode: 'normal', swapUsedMb: 700, reducedGb: 0, effectiveCapGb: 10, reason: null };
+const qwen4Present = { present: true, running: null, quant: 'q4k', engine: '/tmp/engine', variants: { a: { present: true, path: '/tmp/a' }, b: { present: false }, control: { present: true, path: '/tmp/c' } }, contexts: [32768, 65536, 131072, 262144], contextMax: 262144, command: 'echo hi' };
+
+function nativeState({ job, jobs, installedIds = [Q38_INSTALLED], catalog = baseCatalog } = {}) {
   return {
     available: true,
     summary: 'ready',
     instances: [],
-    jobs: job ? [job] : [],
+    jobs: jobs ?? (job ? [job] : []),
     installed: {
       models: installedIds.map((id) => ({ model: id, model_name: id, diskGb: 4.2, context: 32768, ready: true, backend: 'gguf' })),
     },
-    catalog: baseCatalog,
+    catalog,
   };
+}
+
+function commonApiRoutes(route, p) {
+  if (p === '/api/models') return json(route, { variants: [] });
+  if (p === '/api/setup/link-state') return json(route, { state: 'fresh', hasExisting: false });
+  if (p === '/api/chats') return json(route, []);
+  if (p === '/api/updates/check') return json(route, { checkedAt: new Date().toISOString(), strata: { status: 'up-to-date' }, engine: { status: 'up-to-date' } });
+  if (p.startsWith('/api/opencode/')) return json(route, { ok: true, status: 'unlinked' });
+  return null;
 }
 
 async function dismissModals(page) {
@@ -263,12 +277,198 @@ async function runInstallPhase(browser, opts) {
   }
 }
 
+async function task4StaleJob(browser) {
+  // The install op returns a job id. An older job for the same model is
+  // listed first; following it would show a stale error and abandon install.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  const ops = [];
+  let installStarted = false;
+  let installPoll = 0;
+  await page.route('**/api/**', (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    const common = commonApiRoutes(route, p);
+    if (common) return common;
+    if (p === '/api/qwen4/status') return json(route, { present: false });
+    if (p === '/api/machine-guard/state') return json(route, healthyGuard);
+    if (p === '/api/native/operations' && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      ops.push(body);
+      if (body.kind === 'install') {
+        installStarted = true;
+        installPoll = 0;
+        return json(route, { id: 'job-new', state: 'running' });
+      }
+      if (body.kind === 'load') return json(route, { id: 'job-load-1', state: 'running' });
+      return json(route, { ok: true });
+    }
+    if (p === '/api/native') {
+      if (!installStarted) return json(route, nativeState());
+      installPoll++;
+      const done = installPoll >= 2;
+      const jobs = [
+        { id: 'job-old', kind: 'install', model: Q38_MODEL, state: 'error', summary: 'Stale failure', error: 'STALE ERROR', startedAt: '2026-12-13T10:00:00Z' },
+        { id: 'job-new', kind: 'install', model: Q38_MODEL, state: done ? 'done' : 'running', summary: done ? 'Fresh install done' : 'Fresh install running', startedAt: '2026-12-13T11:00:00Z' },
+      ];
+      const installedIds = done ? [Q38_INSTALLED, Q38_MODEL] : [Q38_INSTALLED];
+      return json(route, nativeState({ jobs, installedIds }));
+    }
+    return json(route, {});
+  });
+
+  try {
+    await gotoModels(page);
+    await page.locator('.generation-tabs button', { hasText: 'Qwen3.8 Flash Next' }).first().click();
+    const row = page.locator('.version-card').filter({ hasText: 'UD-Q2_0' }).first();
+    await row.waitFor({ state: 'visible', timeout: 5000 });
+    await row.getByRole('button', { name: 'Install', exact: true }).click();
+    // The app polls every 3s; the first native read resolves the job.
+    await page.waitForTimeout(3500);
+    const staleVisible = await page.getByText('STALE ERROR', { exact: false }).first().isVisible().catch(() => false);
+    console.log('[stale-job] stale-error-visible', staleVisible);
+    if (staleVisible) throw new Error('stale same-model job won over the install op id');
+    const freshVisible = await row.getByText('Fresh install running', { exact: false }).first().isVisible().catch(() => false);
+    console.log('[stale-job] fresh-summary-visible', freshVisible);
+    if (!freshVisible) throw new Error('expected the job matching the install op id to be followed');
+    await page.waitForTimeout(5000);
+    const loadOps = ops.filter((o) => o.kind === 'load');
+    console.log('[stale-job] load-ops', JSON.stringify(loadOps));
+    if (loadOps.length !== 1 || loadOps[0].args?.model !== Q38_MODEL) {
+      throw new Error(`expected the fresh job to finish the install, got ${JSON.stringify(loadOps)}`);
+    }
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function task5Qwen4Tab(browser) {
+  // Control reports other generations but no qwen4 family; the local pack
+  // must still have a tab and be selected by default.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  const noQwen4Catalog = { families: [baseCatalog.families[1], baseCatalog.families[2]] };
+  await page.route('**/api/**', (route) => {
+    const p = new URL(route.request().url()).pathname;
+    const common = commonApiRoutes(route, p);
+    if (common) return common;
+    if (p === '/api/native') return json(route, nativeState({ catalog: noQwen4Catalog }));
+    if (p === '/api/qwen4/status') return json(route, qwen4Present);
+    if (p === '/api/machine-guard/state') return json(route, healthyGuard);
+    return json(route, {});
+  });
+
+  try {
+    await gotoModels(page);
+    const qwen4Tabs = page.locator('.generation-tabs button').filter({ hasText: 'Qwen4' });
+    const tabCount = await qwen4Tabs.count();
+    console.log('[qwen4-tab] qwen4-tab-count', tabCount);
+    if (tabCount !== 1) throw new Error(`expected exactly one Qwen4 tab, got ${tabCount}`);
+    const byDefault = await page.locator('.local-pack-card').isVisible().catch(() => false);
+    console.log('[qwen4-tab] local-pack-visible-by-default', byDefault);
+    if (!byDefault) throw new Error('Qwen4 local pack unreachable when the catalog has no qwen4 family');
+    await page.locator('.generation-tabs button', { hasText: 'Qwen3.8 Flash Next' }).first().click();
+    await page.waitForTimeout(250);
+    const under38 = await page.locator('.local-pack-card').isVisible().catch(() => false);
+    console.log('[qwen4-tab] local-pack-under-qwen38', under38);
+    if (under38) throw new Error('local pack should be hidden under the Qwen3.8 tab');
+    const rowCount = await page.locator('.version-card').count();
+    console.log('[qwen4-tab] qwen38-version-card-count', rowCount);
+    if (rowCount < 2) throw new Error(`expected version rows to still render, got ${rowCount}`);
+    await page.locator('.generation-tabs button', { hasText: 'Qwen4' }).first().click();
+    await page.waitForTimeout(250);
+    const afterSelect = await page.locator('.local-pack-card').isVisible().catch(() => false);
+    console.log('[qwen4-tab] local-pack-after-select', afterSelect);
+    if (!afterSelect) throw new Error('local pack not visible after selecting the Qwen4 tab');
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function task6Cancel(browser) {
+  // Cancel must clear the install UI now and stop the 3s poll loop. The
+  // mocked job never completes on its own; only the cancel POST flips it.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  const ops = [];
+  const cancelOps = [];
+  const nativeGets = [];
+  let installStarted = false;
+  let cancelled = false;
+  await page.route('**/api/**', (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    const common = commonApiRoutes(route, p);
+    if (common) return common;
+    if (p === '/api/qwen4/status') return json(route, { present: false });
+    if (p === '/api/machine-guard/state') return json(route, healthyGuard);
+    if (p === '/api/native/operations' && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      ops.push(body);
+      if (body.kind === 'install') {
+        installStarted = true;
+        return json(route, { id: 'job-cancel-1', state: 'running' });
+      }
+      return json(route, { ok: true });
+    }
+    if (p === '/api/native/operations/job-cancel-1/cancel' && req.method() === 'POST') {
+      cancelOps.push(p);
+      cancelled = true;
+      return json(route, { ok: true });
+    }
+    if (p === '/api/native') {
+      nativeGets.push(Date.now());
+      if (!installStarted) return json(route, nativeState());
+      const job = { id: 'job-cancel-1', kind: 'install', model: Q38_MODEL, state: cancelled ? 'cancelled' : 'running', summary: 'Still running', startedAt: '2026-12-13T11:00:00Z' };
+      return json(route, nativeState({ job }));
+    }
+    return json(route, {});
+  });
+
+  try {
+    await gotoModels(page);
+    await page.locator('.generation-tabs button', { hasText: 'Qwen3.8 Flash Next' }).first().click();
+    const row = page.locator('.version-card').filter({ hasText: 'UD-Q2_0' }).first();
+    await row.waitFor({ state: 'visible', timeout: 5000 });
+    await row.getByRole('button', { name: 'Install', exact: true }).click();
+    await page.waitForTimeout(400);
+    const installingBefore = await row.getByText('Installing…', { exact: false }).first().isVisible().catch(() => false);
+    const cancelBefore = await row.getByRole('button', { name: 'Cancel', exact: true }).isVisible().catch(() => false);
+    console.log('[cancel] installing-before', installingBefore, 'cancel-before', cancelBefore);
+    if (!installingBefore || !cancelBefore) throw new Error('expected Installing… and Cancel before cancelling');
+    await page.waitForTimeout(1000);
+    await row.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.waitForTimeout(700);
+    console.log('[cancel] cancel-posts', JSON.stringify(cancelOps));
+    if (cancelOps.length !== 1) throw new Error(`expected one cancel POST, got ${JSON.stringify(cancelOps)}`);
+    const installingAfter = await row.getByText('Installing…', { exact: false }).first().isVisible().catch(() => false);
+    const cancelAfter = await row.getByRole('button', { name: 'Cancel', exact: true }).isVisible().catch(() => false);
+    const installAfter = await row.getByRole('button', { name: 'Install', exact: true }).isVisible().catch(() => false);
+    console.log('[cancel] installing-after', installingAfter, 'cancel-after', cancelAfter, 'install-after', installAfter);
+    if (installingAfter || cancelAfter || !installAfter) throw new Error('Cancel did not clear the install UI');
+    const mark = nativeGets.length;
+    await page.waitForTimeout(7000);
+    const pollsAfter = nativeGets.length - mark;
+    console.log('[cancel] native-gets-after-cancel', pollsAfter);
+    if (pollsAfter > 1) throw new Error(`install poll loop kept running after cancel: ${pollsAfter} native reads`);
+    if (ops.some((o) => o.kind === 'load')) throw new Error('cancelled install must not load a model');
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 try {
   await task2(browser);
   console.log('TASK2_PASS');
   await task3(browser);
   console.log('TASK3_PASS');
+  await task4StaleJob(browser);
+  console.log('TASK4_PASS');
+  await task5Qwen4Tab(browser);
+  console.log('TASK5_PASS');
+  await task6Cancel(browser);
+  console.log('TASK6_PASS');
   console.log('PROBE_PASS');
 } finally {
   await browser.close().catch(() => {});
