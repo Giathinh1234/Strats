@@ -1,9 +1,8 @@
 // metal/src/gguf_lite.cpp - see gguf_lite.h.
 #include "gguf_lite.h"
 
-#include "ref_quant.h"
-#include "strata/artifact/fused_split.hpp"
 #include "gguf_geometry.h"
+#include "strata/artifact/fused_split.hpp"
 
 #include <fcntl.h>
 #include <sys/mman.h>

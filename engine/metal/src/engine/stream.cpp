@@ -733,7 +733,7 @@ void ExpertStream::begin_layer(int l, int T, int topk, const int32_t* ids, const
     int nw = 0;
     for (int i = 0; i < T * topk; ++i) {
         const int e = ids[i];
-        if (e < 0 || e >= NE || used[e]) continue;
+        if (e < 0 || e >= ne_ || used[e]) continue;   // fork: bound by the model's experts, not the compiled table
         used[e] = true;
         want[nw++] = e;
     }

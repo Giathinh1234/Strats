@@ -23,7 +23,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metal_repack as R  # noqa: E402
 
-NL, NE = 48, 512
+# Qwen4-35B-A3B trunk: block_count=41 minus 1 MTP (nextn) layer = 40 routed layers, 256 experts.
+# The engine validates the header (nl == its trunk layer count, ne == geometry experts, src size).
+NL, NE = 40, 256
 ALIGN = 16384
 
 
