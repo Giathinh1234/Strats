@@ -155,6 +155,11 @@ test('qwen4 files pick: fork prefers q4k, legacy prefers q2k, falls back', () =>
   assert.equal(pickQwen4Files('/h', 'legacy', hasQ4k).quant, 'q4k');
   assert.equal(pickQwen4Files('/h', 'fork', hasNone).quant, 'q4k');
   assert.equal(pickQwen4Files('/h', 'legacy', hasNone).quant, 'q2k');
+  // An empty/partial download folder (dir + pack index, no first shard) is not launchable.
+  const q2DirOnly = (p) => (p.includes('q2k') && !p.endsWith('.gguf')) || p.includes('q4k');
+  assert.equal(pickQwen4Files('/h', 'legacy', q2DirOnly).quant, 'q4k');
+  const q4DirOnly = (p) => p.includes('q2k') || (p.includes('q4k') && !p.endsWith('.gguf'));
+  assert.equal(pickQwen4Files('/h', 'fork', q4DirOnly).quant, 'q2k');
 });
 
 test('qwen4 serve args: fork adds MTP spec3 + expert-cache only when enabled', () => {

@@ -13,7 +13,8 @@
     "thermal": "node server/thermal.mjs",
     "start": "node server/serve.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "probe:models": "node scripts/models-browser-probe.mjs"
+    "probe:models": "node scripts/models-browser-probe.mjs",
+    "probe:nightly": "node scripts/nightly-fixes-probe.mjs"
   },
   "dependencies": {
     "react": "^19.1.0",

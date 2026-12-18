@@ -227,7 +227,13 @@ export function ModelsScreen() {
   const kvGb = (contextTokens / 32768) * 2.1;
   const arenaGb = 1.0;
   const needed = baseGb + kvGb + arenaGb;
-  const capForFit = guard?.effectiveCapGb ?? settings.capGb;
+  // Update immediately when the slider lowers the cap; wait for the guard to
+  // confirm before treating a higher cap as effective.
+  const capForFit = Math.max(0.1, Math.min(settings.capGb, guard?.effectiveCapGb ?? settings.capGb));
+  const fitRatio = needed / capForFit;
+  const fitState = fitRatio > 1 ? 'bad' : fitRatio > 0.85 ? 'tight' : 'ok';
+  const fitTitle = fitState === 'bad' ? 'Over cap' : fitState === 'tight' ? 'Tight' : 'Fine';
+  const fitTone = fitState === 'bad' ? 'danger' : fitState === 'tight' ? 'warn' : 'accent';
   // The old weights+KV+arena sum kept saying "It will not fit" for models
   // that demonstrably run fine here (experts stream from SSD on demand, so
   // total weights are not the working set). The verdict is therefore
@@ -592,12 +598,12 @@ export function ModelsScreen() {
             <Field label="Context" hint="KV grows with the context. The arena needs at least 1 GB.">
               <Select ariaLabel="Context size" value={context} onChange={setContext} options={contexts} />
             </Field>
-            <div className="fitbox fitbox--ok">
+            <div className={`fitbox fitbox--${fitState}`}>
               <div className="fitbox__head">
-                <strong>Fine</strong>
-                <Badge tone="accent">{fmt(needed, 1)} / {fmt(capForFit, 1)} GB</Badge>
+                <strong>{fitTitle}</strong>
+                <Badge tone={fitTone}>{fmt(needed, 1)} / {fmt(capForFit, 1)} GB</Badge>
               </div>
-              <Progress value={(needed / capForFit) * 100} tone="accent" label="Planned memory" />
+              <Progress value={fitRatio * 100} tone={fitTone} label="Planned memory" />
               {guard != null && guard.effectiveCapGb < settings.capGb ? (
                 <p className="fine">The machine guard has backed the effective cap down to {fmt(guard.effectiveCapGb, 1)} GB (swap/power).</p>
               ) : null}

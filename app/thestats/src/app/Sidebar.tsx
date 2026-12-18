@@ -1,4 +1,5 @@
 import { useApp } from '../core/store';
+import { openExternal } from '../core/host';
 import { useTelemetry } from '../core/telemetry';
 import { fmt, modelDisplayName } from '../core/format';
 import { Icon, type IconName } from '../ui/Icon';
@@ -52,7 +53,6 @@ export function Sidebar() {
                 <small>{item.hint}</small>
               </span>
             ) : null}
-            {!collapsed && item.route === 'chat' ? <span className="navitem__badge">3</span> : null}
           </button>
         ))}
       </nav>
@@ -73,7 +73,15 @@ export function Sidebar() {
       </div>
 
       <div className="sidebar__foot">
-        <a className="icon-btn" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer" aria-label="Report issue or suggestion" title="Report issue / suggestion">
+        <a
+          className="icon-btn"
+          href="https://github.com/Giathinh1234/Strats/issues/new/choose"
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Report issue or suggestion"
+          title="Report issue / suggestion"
+          onClick={(event) => { event.preventDefault(); void openExternal('https://github.com/Giathinh1234/Strats/issues/new/choose'); }}
+        >
           <Icon name="alert" size={18} />
         </a>
         <button type="button" className="icon-btn" aria-label={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}>

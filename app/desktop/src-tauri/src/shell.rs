@@ -211,7 +211,26 @@ mod native {
         });
     }
 
+    /// Bring the single main window to the front. On macOS the window calls
+    /// and NSApplication activation must happen on the main thread; the
+    /// single-instance callback runs on a background thread, so hop there
+    /// first. `Reopen` already runs on the main thread and also queues here.
     pub fn show_main(app: &AppHandle) {
+        #[cfg(target_os = "macos")]
+        {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                show_main_now(&handle);
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        show_main_now(app);
+    }
+
+    fn show_main_now(app: &AppHandle) {
         if let Some(window) = app.get_webview_window("main") {
             #[cfg(windows)]
             set_webview_memory_low(&window, false);

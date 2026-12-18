@@ -11,7 +11,7 @@ import { MachineModeControl } from '../machineguard/MachineModeControl';
 import { CapControl } from '../machineguard/CapControl';
 import { useMachineGuardState } from '../machineguard/useMachineGuardState';
 import { useTelemetry } from '../../core/telemetry';
-import { checkAppUpdates, linkOpenCode, opencodeStatus, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, setMachineGuardSettings, startAppUpdate, unlinkOpenCode, type ComponentUpdateCheck, type OpenCodeStatus, type Qwen4EngineId, type Qwen4Status } from '../../core/host';
+import { checkAppUpdates, linkOpenCode, openExternal, opencodeStatus, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, setMachineGuardSettings, startAppUpdate, unlinkOpenCode, type ComponentUpdateCheck, type OpenCodeStatus, type Qwen4EngineId, type Qwen4Status } from '../../core/host';
 import type { Theme } from '../../core/types';
 
 const ENGINE_PRESENTATION: Record<string, { blurb: string; supports: string[] }> = {
@@ -211,7 +211,13 @@ export function SettingsScreen() {
             <Button variant="secondary" icon="refresh" loading={updateBusy} onClick={() => void checkUpdatesNow()}>Check for updates</Button>
             <Button variant="primary" icon="download" loading={updateBusy} disabled={!updateCheck?.strata?.canInstall} onClick={() => void installUpdateNow()}>Update Strata</Button>
             <Button variant="ghost" icon="shield" onClick={toggleAutoUpdate}>{autoUpdate ? 'Auto-check: on' : 'Auto-check: off'}</Button>
-            <a className="btn btn--ghost" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer"><Icon name="alert" size={16} /> Report issue / suggestion</a>
+            <a
+              className="btn btn--ghost"
+              href="https://github.com/Giathinh1234/Strats/issues/new/choose"
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) => { event.preventDefault(); void openExternal('https://github.com/Giathinh1234/Strats/issues/new/choose'); }}
+            ><Icon name="alert" size={16} /> Report issue / suggestion</a>
           </div>
           <p className="fine">Updates install only when you press Update. Engine/model/component updates use the existing Strata updater; app updates use the signed desktop feed. If the shell updater is unavailable in this build, component updates still work.</p>
         </Card>
@@ -437,12 +443,17 @@ export function SettingsScreen() {
           <div className="about">
             <div className="about__mark"><img src="/brand/strats-mark-dark.svg" alt="" width={36} height={36} /></div>
             <div>
-              <h3>The Strats <span className="muted">v0.1.1</span></h3>
+              <h3>The Strats <span className="muted">v0.1.2</span></h3>
               <p>A modular front end for The Strats. The stats screen, the model library, the chat shell and the consent-first thermal helper are separate pieces.</p>
             </div>
           </div>
           <div className="about__links">
-            <a href="https://github.com/Giathinh1234/Strats" target="_blank" rel="noreferrer"><Icon name="external" size={15} /> Fork on GitHub</a>
+            <a
+              href="https://github.com/Giathinh1234/Strats"
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) => { event.preventDefault(); void openExternal('https://github.com/Giathinh1234/Strats'); }}
+            ><Icon name="external" size={15} /> Fork on GitHub</a>
             <button type="button" onClick={reset}><Icon name="refresh" size={15} /> Reset preferences</button>
           </div>
           <p className="fine">The classic shell lives in <code>app/host</code>. This fork lives in <code>app/thestats</code> and reuses the same host API.</p>

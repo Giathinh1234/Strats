@@ -1,6 +1,5 @@
 import { useApp } from '../core/store';
-import { useTelemetry } from '../core/telemetry';
-import { Badge } from '../ui/Badge';
+import { openExternal } from '../core/host';
 import { Icon } from '../ui/Icon';
 
 const titles: Record<string, { eyebrow: string; title: string }> = {
@@ -12,7 +11,6 @@ const titles: Record<string, { eyebrow: string; title: string }> = {
 
 export function Topbar({ onPalette }: { onPalette: () => void }) {
   const { route, resolvedTheme, setTheme, setNavOpen } = useApp();
-  const { live, telemetry } = useTelemetry();
   const heading = titles[route] ?? titles.stats;
 
   return (
@@ -25,8 +23,14 @@ export function Topbar({ onPalette }: { onPalette: () => void }) {
         <h1>{heading.title}</h1>
       </div>
       <div className="topbar__actions">
-        <Badge tone={live ? 'accent' : 'muted'} dot>{live ? 'Live' : telemetry.source === 'offline' ? 'Host offline' : 'Demo data'}</Badge>
-        <a className="btn btn--ghost btn--sm" href="https://github.com/Giathinh1234/Strats/issues/new/choose" target="_blank" rel="noreferrer" title="Report an issue or suggestion">
+        <a
+          className="btn btn--ghost btn--sm"
+          href="https://github.com/Giathinh1234/Strats/issues/new/choose"
+          target="_blank"
+          rel="noreferrer"
+          title="Report an issue or suggestion"
+          onClick={(event) => { event.preventDefault(); void openExternal('https://github.com/Giathinh1234/Strats/issues/new/choose'); }}
+        >
           <Icon name="alert" size={15} />
           <span>Report / Suggestion</span>
         </a>

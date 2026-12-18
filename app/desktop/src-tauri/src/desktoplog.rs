@@ -482,9 +482,30 @@ fn show_error(text: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn show_error(text: &str) {
     eprintln!("[strata] {text}");
+}
+
+/// macOS has no message box here: show a native alert through osascript,
+/// passing the text as argv so no quoting or AppleScript injection is
+/// possible. The log/crash file remains the fallback if osascript fails.
+#[cfg(target_os = "macos")]
+fn show_error(text: &str) {
+    eprintln!("[strata] {text}");
+    let script = r#"on run argv
+display dialog (item 1 of argv) with title (item 2 of argv) buttons {"OK"} default button 1 with icon stop
+end run"#;
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", script, text, "Strata could not start"])
+        .status();
+}
+
+/// Record that a second launch handed off to this running instance.
+pub fn note_single_instance() {
+    if let Some(run) = RUN.get() {
+        run.log.line("shell", "another launch handed off to the running app; raising the main window");
+    }
 }
 
 /// Record a failed start (run log and crash file) and tell the person. Runs inside the panic hook as well, so it cannot panic.

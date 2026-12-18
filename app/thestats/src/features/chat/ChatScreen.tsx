@@ -132,6 +132,14 @@ export function ChatScreen() {
   // the save in send()'s finally sees the final text/error, not a stale
   // render. (The saved copy of a failed turn used to lose its error.)
   const sessionsRef = useRef<ChatSession[]>([]);
+  // Every session write goes through here so the synchronous mirror used by
+  // streaming frames and the save in send() always sees the latest list,
+  // including optimistic user/assistant messages and rev updates.
+  const commitSessions = useCallback((update: ChatSession[] | ((current: ChatSession[]) => ChatSession[])) => {
+    const next = typeof update === 'function' ? update(sessionsRef.current) : update;
+    sessionsRef.current = next;
+    setSessions(next);
+  }, []);
   // Loading bar while the model loads or the first answer is on its way:
   // a stage label plus a percent that creeps from the stage's base until
   // the next stage (or the answer) takes over.
@@ -152,10 +160,8 @@ export function ChatScreen() {
   }, [wait !== null]);
 
   const patchSession = useCallback((sessionId: string, change: (session: ChatSession) => ChatSession) => {
-    const next = sessionsRef.current.map((session) => session.id === sessionId ? change(session) : session);
-    sessionsRef.current = next;
-    setSessions(next);
-  }, []);
+    commitSessions((current) => current.map((session) => session.id === sessionId ? change(session) : session));
+  }, [commitSessions]);
 
   const updateMessage = useCallback((sessionId: string, messageId: string, patch: Partial<ChatMessage>) => {
     patchSession(sessionId, (session) => ({
@@ -169,11 +175,11 @@ export function ChatScreen() {
     if (!hostLiveRef.current) return;
     try {
       const saved = await saveChat(session.id, toHost(session), session.rev);
-      setSessions((current) => current.map((item) => item.id === session.id ? { ...item, rev: saved.rev } : item));
+      commitSessions((current) => current.map((item) => item.id === session.id ? { ...item, rev: saved.rev } : item));
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The chat could not be saved.', 'warn');
     }
-  }, [toast]);
+  }, [toast, commitSessions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -184,7 +190,7 @@ export function ChatScreen() {
         setHostLive(false);
         hostLiveRef.current = false;
         const demo = initialSessions();
-        setSessions(demo);
+        commitSessions(demo);
         setActiveId(demo[0]?.id ?? '');
         setLoading(false);
         return;
@@ -203,11 +209,11 @@ export function ChatScreen() {
         }))).filter((session): session is ChatSession => session !== null);
         if (cancelled) return;
         if (loaded.length) {
-          setSessions(loaded);
+          commitSessions(loaded);
           setActiveId(loaded[0].id);
         } else {
           const session = blankSession();
-          setSessions([session]);
+          commitSessions([session]);
           setActiveId(session.id);
         }
       } catch {
@@ -215,7 +221,7 @@ export function ChatScreen() {
           setHostLive(false);
           hostLiveRef.current = false;
           const demo = initialSessions();
-          setSessions(demo);
+          commitSessions(demo);
           setActiveId(demo[0]?.id ?? '');
         }
       } finally {
@@ -251,7 +257,7 @@ export function ChatScreen() {
     if (!text || streaming) return;
     const session = active ?? blankSession();
     if (!active) {
-      setSessions((current) => [session, ...current]);
+      commitSessions((current) => [session, ...current]);
       setActiveId(session.id);
     }
     const now = Date.now();
@@ -268,7 +274,7 @@ export function ChatScreen() {
       updated: now,
       messages: [...session.messages, userMessage, assistantMessage],
     };
-    setSessions((current) => current.some((item) => item.id === session.id)
+    commitSessions((current) => current.some((item) => item.id === session.id)
       ? current.map((item) => item.id === session.id ? nextSession : item)
       : [nextSession, ...current]);
     setActiveId(session.id);
@@ -465,7 +471,7 @@ export function ChatScreen() {
   const newChat = () => {
     stop();
     const session = blankSession();
-    setSessions((current) => [session, ...current]);
+    commitSessions((current) => [session, ...current]);
     setActiveId(session.id);
     setDraft('');
     void persist(session);

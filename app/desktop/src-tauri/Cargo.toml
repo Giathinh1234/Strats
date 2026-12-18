@@ -16,6 +16,11 @@ webkit2gtk = "2.0"
 webview2-com = "0.39"
 windows-core = "0.62"
 
+# macOS: activate the existing app when a second launch or Dock reopen asks to show the main window.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

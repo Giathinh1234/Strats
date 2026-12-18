@@ -7,6 +7,7 @@
  */
 export { HostError } from './client';
 export { hostHealth, type HostHealth } from './health';
+export { openExternal } from './external';
 
 export interface ComponentUpdateCheck {
   checkedAt?: string;

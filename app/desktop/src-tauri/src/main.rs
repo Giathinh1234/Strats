@@ -1067,6 +1067,7 @@ fn run_embedded() {
     builder
         // First, as the plugin requires: a second launch ends here after telling the running app to show itself.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktoplog::note_single_instance();
             shell::show_main(app);
         }))
         .plugin(tauri_plugin_shell::init())
@@ -1121,10 +1122,13 @@ fn run_embedded() {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| desktoplog::startup_failed(&format!("the Strata application could not be built: {e}")))
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-                stop_host(app);
-            }
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => stop_host(app),
+            // macOS Dock/Finder reopen (no visible window yet, or a second
+            // launch): bring the existing window back and activate the app.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => shell::show_main(app),
+            _ => {}
         });
 }
 

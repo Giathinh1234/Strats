@@ -12,7 +12,7 @@
  */
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, readdirSync } from 'node:fs';
-import { readdir as readdirP, readFile as readFileP, stat as statP } from 'node:fs/promises';
+import { readFile as readFileP, stat as statP } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolvePython } from './python-resolver.mjs';
 import { homedir, tmpdir, totalmem } from 'node:os';
@@ -56,24 +56,22 @@ export function pickQwen4Engine(home = homedir(), choice, exists = existsSync) {
 export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = existsSync) {
   const docs = join(home, 'Documents', 'Strata');
   const sets = {
-    q2k: { pack: join(docs, 'packs', 'qwen4-q2k'), shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL') },
-    q4k: { pack: join(docs, 'packs', 'qwen4-q4k'), shardsDir: join(docs, 'qwen4-35b-a3b-q4k', 'UD-Q4_K_XL') },
+    q2k: { pack: join(docs, 'packs', 'qwen4-q2k'), shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL'), firstShard: 'Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf' },
+    q4k: { pack: join(docs, 'packs', 'qwen4-q4k'), shardsDir: join(docs, 'qwen4-35b-a3b-q4k', 'UD-Q4_K_XL'), firstShard: 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf' },
   };
   const order = engineId === 'fork' || engineId === 'repo-metal' ? ['q4k', 'q2k'] : ['q2k', 'q4k'];
   for (const quant of order) {
     const s = sets[quant];
     // A pack with no shards beside it is not a launchable set: quality is
-    // moot when the model files are gone. Require a real shard file too so
-    // an empty/partial download dir can't be selected over a working set.
-    let hasShard = exists(s.shardsDir);
-    try {
-      const names = readdirSync(s.shardsDir);
-      hasShard = names.some((n) => n.includes('-00001-') && n.endsWith('.gguf'));
-    } catch { /* nonexistent/fake path (tests): fall back to dir-exists check */ }
-    if (exists(join(s.pack, 'index.txt')) && hasShard) return { quant, ...s };
+    // moot when the model files are gone. Check the concrete first shard
+    // with stat only: readdirSync under Documents can block the whole host
+    // behind a pending macOS permission prompt. The async shard listing in
+    // qwen4Status still does the full directory scan with a timeout.
+    if (exists(join(s.pack, 'index.txt')) && exists(join(s.shardsDir, s.firstShard))) return { quant, pack: s.pack, shardsDir: s.shardsDir };
   }
   const [first] = order;
-  return { quant: first, ...sets[first] };
+  const s = sets[first];
+  return { quant: first, pack: s.pack, shardsDir: s.shardsDir };
 }
 
 export function qwen4Paths(home = homedir(), { engineId = 'legacy', engine, files } = {}) {
@@ -330,8 +328,15 @@ async function listQwen4Shards(dir) {
   const stale = same ? shardsCache.names : [];
   const run = (async () => {
     try {
+      // Prefer a killable child over threadpool readdir on macOS: readdir
+      // under Documents blocks its libuv worker while the TCC permission
+      // prompt is unanswered, and the Promise.race timeout below cannot
+      // reclaim that worker. A timed-out child is reaped instead.
+      const list = process.platform === 'darwin'
+        ? execFileP('/bin/ls', ['-1', dir], { timeout: 2200, maxBuffer: 4 * 1024 * 1024 }).then((r) => r.stdout.split('\n').filter(Boolean))
+        : (await import('node:fs/promises')).readdir(dir);
       const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('shards scan timed out')), 2500));
-      const names = await Promise.race([readdirP(dir), timeout]);
+      const names = await Promise.race([list, timeout]);
       shardsCache = { at: Date.now(), dir, names, inflight: null, backoffUntil: 0 };
       return names;
     } catch {

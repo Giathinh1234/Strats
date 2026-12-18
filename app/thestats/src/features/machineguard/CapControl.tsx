@@ -15,6 +15,11 @@ export function CapControl() {
   const { telemetry } = useTelemetry();
   const totalGb = telemetry.memoryTotalGb;
   const autoGb = autoCapGb(settings.mode, totalGb);
+  // The host accepts caps from 5 to 64 GB. Keep the slider's domain wide
+  // enough for this Mac's RAM, any auto value, and a persisted cap, so it
+  // never presents a value the host would reject or snaps a >16 GB setting.
+  const maxGb = Math.min(64, Math.max(16, Math.ceil(totalGb), Math.ceil(autoGb), Math.ceil(settings.capGb)));
+  const valueGb = Math.min(maxGb, Math.max(5, settings.capGb));
 
   useEffect(() => {
     if (settings.capAuto && Math.abs(settings.capGb - autoGb) > 0.05) {
@@ -27,19 +32,20 @@ export function CapControl() {
   return (
     <>
       <Field
-        label={`Process cap · ${fmt(settings.capGb, 1)} GB`}
+        label={`Process cap · ${fmt(valueGb, 1)} GB`}
         hint={settings.capAuto
           ? `Auto · ${settings.mode === 'sport' ? 'Sport+ takes the whole machine' : settings.mode === 'normal' ? 'Normal leaves 8 GB for macOS and the expert arena' : 'Performance leaves 4 GB for macOS'} (${fmt(autoGb, 1)} GB here). Dragging the slider turns Auto off.`
-          : '7.9 GB leaves macOS room on a 16 GB Mac. 12.0 GB is the engine plan used by the measured runs.'}
+          : `${fmt(valueGb, 1)} GB cap on this ${fmt(totalGb, 1)} GB Mac · ${fmt(Math.max(0, totalGb - valueGb), 1)} GB stays outside the engine's budget. Dragging turns Auto off; the engine reads the cap on the next model launch.`}
       >
         <input
           className="range"
           type="range"
           min={5}
-          max={16}
+          max={maxGb}
           step={0.1}
-          value={Math.min(16, settings.capGb)}
+          value={valueGb}
           aria-label="Process memory cap"
+          aria-valuetext={`${fmt(valueGb, 1)} GB`}
           onChange={(event) => updateSettings({ capGb: Number(event.target.value), capAuto: false })}
         />
       </Field>
