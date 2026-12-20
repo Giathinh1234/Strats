@@ -312,11 +312,17 @@ export function ChatScreen() {
           const runningJob = [...(native?.jobs ?? [])].reverse().find((job) => job.kind === 'load' && job.state === 'running');
           if (loadingInstance || runningJob) {
             setStage(`Loading ${loadingInstance?.label ?? runningJob?.model ?? 'the model'}…`, 30);
-            const deadline = Date.now() + 120_000;
+            const deadline = Date.now() + 15 * 60_000;
             while (!ready && Date.now() < deadline && !controller.signal.aborted) {
               await new Promise((resolve) => window.setTimeout(resolve, 2000));
               native = await nativeState();
               ready = readyInstance(native);
+              const failed = [...(native?.jobs ?? [])].reverse().find((job) => {
+                if (job.kind !== 'load' || job.state !== 'error') return false;
+                const started = Date.parse(job.startedAt ?? '');
+                return Number.isFinite(started) && Date.now() - started < 15 * 60_000;
+              });
+              if (failed) break;
             }
           }
         }

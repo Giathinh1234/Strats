@@ -26,5 +26,5 @@ test('ready models carry their window as context_length and meta.n_ctx; an unkno
 
 test('the host\'s /v1/models answers with these entries', () => {
   const src = readFileSync(new URL('../server/index.mjs', import.meta.url), 'utf8');
-  assert.match(src, /if\(path==='\/v1\/models'&&method==='GET'\)\{const data=nativeModelEntries\(native\.state\(\)\.instances\);/);
+  assert.match(src, /if \(path === '\/v1\/models' && method === 'GET'\) \{[\s\S]{0,300}nativeModelEntries\(state\.instances,state\.installed\?\.models\)/);
 });

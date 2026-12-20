@@ -37,6 +37,11 @@ const baseCatalog = {
 const Q38_INSTALLED = 'qwen3.8-flash-next-q2_0';
 const Q38_MODEL = 'qwen3.8-flash-next-ud-q2_0';
 const healthyGuard = { mode: 'normal', swapUsedMb: 700, reducedGb: 0, effectiveCapGb: 10, reason: null };
+const modelFolders = {
+  current: '/Users/test/Documents/The Strats/Models',
+  strats: '/Users/test/Documents/The Strats/Models',
+  strata: '/Users/test/Documents/Strata/Models',
+};
 const qwen4Present = { present: true, running: null, quant: 'q4k', engine: '/tmp/engine', variants: { a: { present: true, path: '/tmp/a' }, b: { present: false }, control: { present: true, path: '/tmp/c' } }, contexts: [32768, 65536, 131072, 262144], contextMax: 262144, command: 'echo hi' };
 
 function nativeState({ job, jobs, installedIds = [Q38_INSTALLED], catalog = baseCatalog } = {}) {
@@ -54,6 +59,7 @@ function nativeState({ job, jobs, installedIds = [Q38_INSTALLED], catalog = base
 
 function commonApiRoutes(route, p) {
   if (p === '/api/models') return json(route, { variants: [] });
+  if (p === '/api/native/models-folder') return json(route, modelFolders);
   if (p === '/api/setup/link-state') return json(route, { state: 'fresh', hasExisting: false });
   if (p === '/api/chats') return json(route, []);
   if (p === '/api/updates/check') return json(route, { checkedAt: new Date().toISOString(), strata: { status: 'up-to-date' }, engine: { status: 'up-to-date' } });
@@ -170,12 +176,14 @@ async function runInstallPhase(browser, opts) {
   const ops = [];
   let nativePoll = 0;
   let jobState = null; // null | running | done | error
+  let loaded = false;
   await page.route('**/api/**', async (route) => {
     const req = route.request();
     const url = new URL(req.url());
     const p = url.pathname;
     if (p === '/api/health') return json(route, { ok: true, version: '0.1.2' });
     if (p === '/api/models') return json(route, { variants: [] });
+    if (p === '/api/native/models-folder') return json(route, modelFolders);
     if (p === '/api/qwen4/status') return json(route, { present: false });
     if (p === '/api/machine-guard/state') return json(route, opts.guard);
     if (p === '/api/setup/link-state') return json(route, { state: 'fresh', hasExisting: false });
@@ -191,6 +199,7 @@ async function runInstallPhase(browser, opts) {
         return json(route, { id: 'job-install-1', state: 'running' });
       }
       if (body.kind === 'load') {
+        loaded = true;
         return json(route, { id: 'job-load-1', state: 'running' });
       }
       return json(route, { ok: true });
@@ -213,7 +222,9 @@ async function runInstallPhase(browser, opts) {
       if (jobState === 'done') {
         job = { id: 'job-install-1', kind: 'install', model: 'qwen3.8-flash-next-ud-q2_0', state: 'done', summary: 'Installed' };
       }
-      return json(route, nativeState({ job, installedIds }));
+      const state = nativeState({ job, installedIds });
+      if (loaded) state.instances = [{ id: 'qwen3.8-flash-next-ud-q2_0', model: 'qwen3.8-flash-next-ud-q2_0', apiModelId: 'qwen3.8-flash-next-ud-q2_0', label: 'Qwen3.8 Flash Next Q2_0', status: 'ready', context: 32768, gpus: [0], vision: false, aliases: [] }];
+      return json(route, state);
     }
     return json(route, {});
   });
@@ -285,6 +296,7 @@ async function task4StaleJob(browser) {
   const ops = [];
   let installStarted = false;
   let installPoll = 0;
+  let loaded = false;
   await page.route('**/api/**', (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -300,7 +312,7 @@ async function task4StaleJob(browser) {
         installPoll = 0;
         return json(route, { id: 'job-new', state: 'running' });
       }
-      if (body.kind === 'load') return json(route, { id: 'job-load-1', state: 'running' });
+      if (body.kind === 'load') { loaded = true; return json(route, { id: 'job-load-1', state: 'running' }); }
       return json(route, { ok: true });
     }
     if (p === '/api/native') {
@@ -312,7 +324,9 @@ async function task4StaleJob(browser) {
         { id: 'job-new', kind: 'install', model: Q38_MODEL, state: done ? 'done' : 'running', summary: done ? 'Fresh install done' : 'Fresh install running', startedAt: '2026-12-13T11:00:00Z' },
       ];
       const installedIds = done ? [Q38_INSTALLED, Q38_MODEL] : [Q38_INSTALLED];
-      return json(route, nativeState({ jobs, installedIds }));
+      const state = nativeState({ jobs, installedIds });
+      if (loaded) state.instances = [{ id: Q38_MODEL, model: Q38_MODEL, apiModelId: Q38_MODEL, label: 'Qwen3.8 Flash Next Q2_0', status: 'ready', context: 32768, gpus: [0], vision: false, aliases: [] }];
+      return json(route, state);
     }
     return json(route, {});
   });
@@ -457,6 +471,81 @@ async function task6Cancel(browser) {
   }
 }
 
+async function task7StorageCard(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  let current = modelFolders.strats;
+  const plans = [];
+  const starts = [];
+  let moveStarted = false;
+  let movePoll = 0;
+  let moveDone = false;
+  await page.route('**/api/**', (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    if (p === '/api/native/models-folder') return json(route, { current, strats: modelFolders.strats, strata: modelFolders.strata });
+    const common = commonApiRoutes(route, p);
+    if (common) return common;
+    if (p === '/api/qwen4/status') return json(route, { present: false });
+    if (p === '/api/machine-guard/state') return json(route, healthyGuard);
+    if (p === '/api/native/models-folder/plan' && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      plans.push(body);
+      return json(route, { plan: { current, folder: body.path, models: [{ group: 'qwen', bytes: 1e9 }], choices: { move: { possible: true } } } });
+    }
+    if (p === '/api/native/models-folder/start' && req.method() === 'POST') {
+      const body = req.postDataJSON();
+      starts.push(body);
+      moveStarted = true;
+      return json(route, { id: 'job-move-1', kind: 'models-move', state: 'running' });
+    }
+    if (p === '/api/native') {
+      const jobs = [];
+      if (moveStarted) {
+        movePoll++;
+        if (movePoll >= 2) {
+          moveDone = true;
+          current = starts[0]?.path ?? current;
+          jobs.push({ id: 'job-move-1', kind: 'models-move', state: 'done', summary: 'Your models are moved.' });
+        } else {
+          jobs.push({ id: 'job-move-1', kind: 'models-move', state: 'running', summary: 'Moving 1 of 1 GB' });
+        }
+      }
+      return json(route, { ...nativeState({ jobs }), downloadDirectory: current });
+    }
+    return json(route, {});
+  });
+
+  try {
+    await gotoModels(page);
+    const card = page.locator('.storage-card');
+    await card.waitFor({ state: 'visible', timeout: 5000 });
+    const toStrats = card.getByRole('button', { name: 'Move to The Strats' });
+    const toStrata = card.getByRole('button', { name: 'Move back to Strata' });
+    console.log('[storage] current-disabled', await toStrats.isDisabled().catch(() => false), 'other-enabled', await toStrata.isEnabled().catch(() => false));
+    if (!(await toStrats.isDisabled())) throw new Error('Move to The Strats should be disabled while already there');
+    if (!(await toStrata.isEnabled())) throw new Error('Move back to Strata should be enabled');
+    await toStrata.click();
+    await page.waitForTimeout(300);
+    if (plans.length !== 1 || plans[0].path !== modelFolders.strata) throw new Error(`expected plan for strata folder, got ${JSON.stringify(plans)}`);
+    const modal = page.locator('.modal__surface');
+    await modal.waitFor({ state: 'visible', timeout: 5000 });
+    await modal.getByRole('button', { name: 'Move models' }).click();
+    await page.waitForTimeout(500);
+    console.log('[storage] start-payload', JSON.stringify(starts[0] || null));
+    if (starts.length !== 1 || starts[0].path !== modelFolders.strata || starts[0].choice !== 'move' || starts[0].stopRunning !== true) {
+      throw new Error(`unexpected move start payload: ${JSON.stringify(starts)}`);
+    }
+    await page.waitForTimeout(6500);
+    if (!moveDone) throw new Error('mocked move did not complete');
+    const text = await card.innerText();
+    console.log('[storage] current-refreshed', text.includes('Strata/Models'));
+    if (!text.includes('Strata/Models')) throw new Error(`storage card did not refresh to Strata folder: ${text}`);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 try {
   await task2(browser);
@@ -469,6 +558,8 @@ try {
   console.log('TASK5_PASS');
   await task6Cancel(browser);
   console.log('TASK6_PASS');
+  await task7StorageCard(browser);
+  console.log('TASK7_PASS');
   console.log('PROBE_PASS');
 } finally {
   await browser.close().catch(() => {});

@@ -11,7 +11,7 @@ import { saveSnapshot } from './snapshot.mjs';
 import { resolvePython, shellPrefix } from './python-resolver.mjs';
 import { chooseFolder, chooserUnavailable, typedFolder } from './folder-dialog.mjs';
 import { createLocalShare } from './local-share.mjs';
-import { defaultWorkspacePath, stratsFolderName } from './model-directory-default.mjs';
+import { defaultWorkspacePath, modelFolderTargets, stratsFolderName } from './model-directory-default.mjs';
 import { createTaskService, validateTask } from './tasks.mjs';
 import { handleThermal } from './thermal.mjs';
 import { createAgentTaskRunner } from './agent/task-run.mjs';
@@ -103,7 +103,8 @@ import { listEngines, changeEngine } from './engine-library.mjs';
 import { forbidden as acquisitionForbidden } from './acquisition.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { nativeGateway, autoLoadModel } from './native-gateway.mjs';
-import { nativeModelEntries } from './native-models.mjs';
+import { nativeModelEntries, nativeSummary } from './native-models.mjs';
+import { harnessInfo } from './harness-info.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
 import { findFreePort, listenProblem } from './ports.mjs';
@@ -1417,6 +1418,10 @@ async function api(req, res, path, method, url) {
   if(path==='/api/native/auto-load'&&method==='POST')return json(res,200,native.saveAutoLoad((await readBody(req))?.enabled===true));
   if(path==='/api/native/directory'&&method==='POST')return json(res,200,native.setDownloadDirectory((await readBody(req)).directory));
   /* Settings > Storage > Models folder: pick (or type) a folder, say what it means, then start the choice. Copying is Control's (strata models move). */
+  if(path==='/api/native/models-folder'&&method==='GET'){
+   let current=null;try{current=native.state().downloadDirectory??null;}catch{}
+   return json(res,200,{current,...modelFolderTargets()});
+  }
   if(path==='/api/native/models-folder/plan'&&method==='POST'){
    const typed=await typedFolder((await readBody(req)).path,{isAbsolute});
    const picked=typed?{path:typed}:await chooseFolder('Choose a folder for your models');
@@ -1719,13 +1724,21 @@ async function api(req, res, path, method, url) {
 
   // --- health / setup -----------------------------------------------------
   if (path === '/api/health') {
+    let nativeHealth = { state: 'idle' };
+    try { nativeHealth = nativeSummary(native.state()); } catch {}
     return json(res, 200, {
       ok: true,
       uptimeSec: Math.round(process.uptime()),
       backend: currentBackend(),
       engine: supervisor.status(),
+      native: nativeHealth,
       clients: hub.size,
     });
+  }
+
+  // One place a harness can discover the API, the models and the auto-load contract.
+  if (path === '/api/harness' && method === 'GET') {
+    return json(res, 200, harnessInfo({ port: PORT, state: native.state(), qwen4: await qwen4ModelEntry() }));
   }
 
   // --- Strata Control: what the installed app runs on, and what it will not do ---------------------
@@ -3073,15 +3086,17 @@ async function routeInference(req, res, path, method, via) {
       return nativeGateway({req,res,path,body:prefetchedBody,control:native,serving,mcpAllowed:model=>serving.mcpToolsAllowed(req,via,model)});
     }
   }
-  if(native.state().instances.length){
-    if(path==='/v1/models'&&method==='GET'){const data=nativeModelEntries(native.state().instances);const q4=await qwen4ModelEntry();if(q4&&!data.some(i=>i.id===q4.id))data.push(q4);return json(res,200,{object:'list',data});}
-  }
   if(path==='/v1/responses'&&method==='POST')return error(res,503,'Load a native Strata model to use the Responses API.');
 
   if (path === '/v1/models' && method === 'GET') {
-    const runtime=runtimeState();
-    const data=runtime.instances.map(i=>({id:i.apiModelId,object:'model',created:Math.floor(new Date(i.loadedAt).getTime()/1000),owned_by:'strata',meta:{label:i.family,context:i.memory.context,instanceId:i.id,gpuIds:i.gpuIds,mode:runtime.mode}}));
-    const q4=await qwen4ModelEntry();if(q4&&!data.some(i=>i.id===q4.id))data.push(q4);
+    const state=native.state();
+    let data=nativeModelEntries(state.instances,state.installed?.models);
+    // A legacy runtime model is still visible when the native plane has nothing.
+    if(!data.length){
+      const runtime=runtimeState();
+      data=runtime.instances.map(i=>({id:i.apiModelId,object:'model',created:Math.floor(new Date(i.loadedAt).getTime()/1000),owned_by:'strata',meta:{label:i.family,context:i.memory.context,instanceId:i.id,gpuIds:i.gpuIds,mode:runtime.mode}}));
+    }
+    const q4=await qwen4ModelEntry();if(q4){const at=data.findIndex(i=>i.id===q4.id);if(at>=0)data[at]=q4;else data.push(q4);}
     return json(res,200,{object:'list',data});
   }
 

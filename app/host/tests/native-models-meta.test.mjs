@@ -75,8 +75,8 @@ test('every ready instance gets its own rows', () => {
 
 test('the native route in index.mjs uses nativeModelEntries instead of the stripped map', async () => {
   const src = await readFile(fileURLToPath(new URL('../server/index.mjs', import.meta.url)), 'utf8');
-  const route = src.split('\n').find(l => l.includes("if(path==='/v1/models'&&method==='GET')"));
+  const route = src.split('\n').find(l => l.includes("if (path === '/v1/models' && method === 'GET')"));
   assert.ok(route, 'the native /v1/models route line is found');
-  assert.match(route, /nativeModelEntries/, 'the route delegates to the shared mapper');
+  assert.match(src, /nativeModelEntries\(state\.instances,state\.installed\?\.models\)/, 'the route delegates to the shared mapper');
   assert.doesNotMatch(route, /owned_by:'strata',meta:\{instanceId/, 'the old inline stripped map is gone');
 });

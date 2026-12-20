@@ -32,8 +32,12 @@ export {
   installNativeModel,
   listModels,
   loadNativeModel,
+  modelFolderTargets,
   nativeState,
+  planModelsFolder,
+  startModelsFolder,
   unloadNativeInstance,
+  waitForNativeReady,
   type HostCatalog,
   type HostCatalogFamily,
   type HostCatalogSize,
@@ -41,6 +45,8 @@ export {
   type HostModelVariant,
   type HostNativeJob,
   type HostNativeState,
+  type ModelFolderInfo,
+  type ModelsFolderPlan,
 } from './models';
 export { machineGuardState, setMachineGuardSettings, type MachineGuardState } from './guard';
 export { launchQwen4, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, setQwen4EngineChoice, stopQwen4, type Qwen4Context, type Qwen4ContextRisk, type Qwen4EngineId, type Qwen4EngineInfo, type Qwen4Launch, type Qwen4SpeedTip, type Qwen4Status, type Qwen4Variant } from './qwen4';

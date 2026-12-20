@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
-import { cancelNativeOperation, hostHealth, installNativeModel, launchQwen4, listModels, loadNativeModel, machineGuardState, nativeState, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, stopQwen4, unloadNativeInstance, type HostModels, type HostNativeState, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { cancelNativeOperation, hostHealth, installNativeModel, launchQwen4, listModels, loadNativeModel, machineGuardState, modelFolderTargets, nativeState, planModelsFolder, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, startModelsFolder, stopQwen4, unloadNativeInstance, waitForNativeReady, type HostModels, type HostNativeState, type ModelFolderInfo, type ModelsFolderPlan, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
 import { buildGenerations, loadPolicy, type ModelGeneration, type ModelVersion } from './modelCatalog';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
@@ -115,6 +115,11 @@ export function ModelsScreen() {
   const [context, setContext] = useState('262144');
   const [selectedGeneration, setSelectedGeneration] = useState('qwen4');
   const [nativeFromState, setNativeFromState] = useState<HostNativeState | null>(null);
+  const [folders, setFolders] = useState<ModelFolderInfo | null>(null);
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [folderSummary, setFolderSummary] = useState('');
+  const [folderMoveTarget, setFolderMoveTarget] = useState<string | null>(null);
+  const [folderPlan, setFolderPlan] = useState<ModelsFolderPlan['plan'] | null>(null);
 
   const decodeRef = useRef(telemetry.decodeTps);
   decodeRef.current = telemetry.decodeTps;
@@ -125,9 +130,11 @@ export function ModelsScreen() {
       setHostLive(false);
       setModels(DEMO_MODELS);
       setNativeFromState(null);
+      setFolders(null);
       return;
     }
     setHostLive(true);
+    void modelFolderTargets().then(setFolders);
     const [library, native] = await Promise.all([listModels(), nativeState()]);
     setNativeFromState(native);
     // Both reads failed: keep the honest empty state (with Retry) rather
@@ -258,6 +265,10 @@ export function ModelsScreen() {
     setLoadLabel(`Starting ${version.label}…`);
     try {
       await loadNativeModel(version.id);
+      toast(`${version.label} is loading. This can take a few minutes.`, 'info');
+      setLoadLabel(`Loading ${version.label}…`);
+      await waitForNativeReady(version.id);
+      await refreshAfterNativeChange();
       toast(`${version.label} is ready. Opening Chat.`, 'success');
       navigate('chat');
     } catch (error) {
@@ -265,6 +276,69 @@ export function ModelsScreen() {
     } finally {
       setLoading(null);
       setLoadLabel('');
+    }
+  };
+
+  const prepareFolderMove = async (target: string) => {
+    if (folderBusy) return;
+    setFolderBusy(true);
+    try {
+      const res = await planModelsFolder(target);
+      if (res.cancelled) return;
+      const issue = res.plan?.issue;
+      if (issue) throw new Error(issue.details ? `${issue.message ?? 'That move is not possible.'} ${issue.details}` : (issue.message ?? 'That move is not possible.'));
+      const choice = res.plan?.choices?.move;
+      if (choice && choice.possible === false) throw new Error(choice.reason ?? 'That move is not possible right now.');
+      setFolderPlan(res.plan ?? null);
+      setFolderMoveTarget(target);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The models folder could not be checked.', 'danger');
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const startFolderMove = async () => {
+    const target = folderMoveTarget;
+    if (!target || folderBusy) return;
+    setFolderMoveTarget(null);
+    setFolderBusy(true);
+    setFolderSummary('Moving your models…');
+    try {
+      const started = await startModelsFolder(target, { choice: 'move', stopRunning: true }) as { id?: string; done?: boolean; summary?: string; folder?: string };
+      if (started?.done) {
+        toast(started.summary ?? 'Your models are moved.', 'success');
+      } else {
+        const jobId = typeof started?.id === 'string' ? started.id : undefined;
+        if (started?.summary) setFolderSummary(started.summary);
+        const deadline = Date.now() + 30 * 60_000;
+        let finished = false;
+        while (Date.now() < deadline) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
+          const native = await nativeState();
+          const job = jobId
+            ? native?.jobs?.find((item) => item.id === jobId)
+            : [...(native?.jobs ?? [])].reverse().find((item) => item.kind === 'models-move');
+          if (!job) continue;
+          if (job.summary) setFolderSummary(job.summary);
+          if (job.state === 'error') throw new Error(job.error ?? job.summary ?? 'The move failed.');
+          if (job.state && job.state !== 'running' && job.state !== 'queued') {
+            toast(job.summary ?? 'Your models are moved.', 'success');
+            finished = true;
+            break;
+          }
+        }
+        if (!finished) throw new Error('The move is still running. Check Models again in a moment.');
+      }
+      const info = await modelFolderTargets();
+      setFolders(info);
+      await refreshAfterNativeChange();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The models could not be moved.', 'danger');
+    } finally {
+      setFolderBusy(false);
+      setFolderSummary('');
+      setFolderPlan(null);
     }
   };
 
@@ -426,6 +500,32 @@ export function ModelsScreen() {
 
       <div className="models-grid">
         <div className="models-list">
+          {hostLive && folders ? (
+            <Card className="storage-card">
+              <CardHead title="Model storage" hint="Move the whole model library between The Strats and Strata" icon={<Icon name="folder" size={18} />} />
+              <p className="fine">Current folder: <code>{folders.current ?? 'not reported yet'}</code></p>
+              <div className="model-card__actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="folder"
+                  disabled={folderBusy || folders.current === folders.strats}
+                  loading={folderBusy && folderSummary !== ''}
+                  onClick={() => void prepareFolderMove(folders.strats)}
+                >Move to The Strats</Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="folder"
+                  disabled={folderBusy || folders.current === folders.strata}
+                  loading={folderBusy && folderSummary !== ''}
+                  onClick={() => void prepareFolderMove(folders.strata)}
+                >Move back to Strata</Button>
+              </div>
+              {folderSummary ? <p className="fine" role="status">{folderSummary}</p> : null}
+            </Card>
+          ) : null}
+
           {showQwen4LocalPack ? (
             <Card className={`model-card local-pack-card ${qwen4?.running ? 'is-loaded' : ''}`.trim()}>
               <div className="model-card__head">
@@ -633,6 +733,27 @@ export function ModelsScreen() {
         <CardHead title="Memory selector" hint="The process cap the next model load will plan against" icon={<Icon name="memory" size={18} />} />
         <CapControl />
       </Card>
+
+      <Modal
+        open={folderMoveTarget != null}
+        tone="warn"
+        title="Move the model library?"
+        onClose={() => { if (!folderBusy) { setFolderMoveTarget(null); setFolderPlan(null); } }}
+        actions={(
+          <>
+            <Button variant="ghost" onClick={() => { setFolderMoveTarget(null); setFolderPlan(null); }}>Cancel</Button>
+            <Button variant="danger" icon="folder" onClick={() => void startFolderMove()}>Move models</Button>
+          </>
+        )}
+      >
+        <p>Move the whole model library to <code>{folderMoveTarget}</code>?</p>
+        <p className="fine">
+          {folderPlan?.models?.length
+            ? `${folderPlan.models.length} model group${folderPlan.models.length === 1 ? '' : 's'} (${fmt(folderPlan.models.reduce((sum, model) => sum + (model.bytes ?? 0), 0) / 1e9, 1)} GB). `
+            : ''}
+          Running models are stopped first. Files are moved, not copied. Qwen4 packs, profiles and settings follow the library.
+        </p>
+      </Modal>
 
       <Modal
         open={confirmRiskyLaunch && riskyContext != null}

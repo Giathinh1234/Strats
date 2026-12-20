@@ -21,6 +21,16 @@ export function stratsDataRoot({platform=process.platform,home=homedir(),env=pro
  return path.join(documentsFolder({platform,home,env,read,windowsDocuments}), stratsFolderName(env));
 }
 
+/** The two whole-library folders the storage card can move between, whatever app is running. */
+export function modelFolderTargets({platform=process.platform,home=homedir(),env=process.env,read=readFileSync,windowsDocuments}={}) {
+ const path=platform==='win32'?win32:posix;
+ const documents=documentsFolder({platform,home,env,read,windowsDocuments});
+ return {
+  strats: path.join(documents,'The Strats','Models'),
+  strata: path.join(documents,'Strata','Models'),
+ };
+}
+
 /** The user's Documents folder as this system names it (Linux: XDG_DOCUMENTS_DIR, so "Dokumente" on a German desktop), else <home>/Documents. */
 export function documentsFolder({platform=process.platform,home=homedir(),env=process.env,read=readFileSync,windowsDocuments=()=>execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',utf8Script("[Environment]::GetFolderPath('MyDocuments')")],{encoding:'utf8',timeout:5000,windowsHide:true}).trim()}={}) {
  const path=platform==='win32'?win32:posix;

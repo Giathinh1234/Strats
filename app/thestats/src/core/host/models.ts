@@ -1,4 +1,5 @@
 import { get, send } from './client';
+import { waitForNativeModel, type WaitableNativeState } from './native-wait';
 
 export interface HostModelVariant {
   id: string;
@@ -114,6 +115,57 @@ export async function nativeState(): Promise<HostNativeState | null> {
 
 export async function loadNativeModel(model: string): Promise<unknown> {
   return send('POST', '/api/native/operations', { kind: 'load', args: { model } }, 30_000);
+}
+
+/** Follow a Control load until the model is ready, its load fails, or the wait times out. */
+export async function waitForNativeReady(
+  model: string,
+  options: { readState?: () => Promise<WaitableNativeState | null>; timeoutMs?: number; pollMs?: number } = {},
+): Promise<HostNativeState> {
+  return await waitForNativeModel(model, {
+    readState: options.readState ?? nativeState,
+    timeoutMs: options.timeoutMs,
+    pollMs: options.pollMs,
+    since: Date.now(),
+  }) as HostNativeState;
+}
+
+export interface ModelFolderInfo {
+  current: string | null;
+  strats: string;
+  strata: string;
+}
+
+export interface ModelsFolderPlan {
+  cancelled?: boolean;
+  plan?: {
+    current?: string;
+    folder?: string;
+    models?: Array<{ group?: string; name?: string; bytes?: number }>;
+    choices?: Record<string, { possible?: boolean; reason?: string }>;
+    issue?: { message?: string; details?: string };
+  };
+}
+
+export async function modelFolderTargets(): Promise<ModelFolderInfo | null> {
+  try {
+    const info = await get<ModelFolderInfo>('/api/native/models-folder', 15_000);
+    return info?.strats && info?.strata ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function planModelsFolder(path: string): Promise<ModelsFolderPlan> {
+  return send('POST', '/api/native/models-folder/plan', { path }, 30_000);
+}
+
+export async function startModelsFolder(path: string, options: { choice?: string; stopRunning?: boolean } = {}): Promise<unknown> {
+  return send('POST', '/api/native/models-folder/start', {
+    path,
+    choice: options.choice ?? 'move',
+    stopRunning: options.stopRunning ?? true,
+  }, 30_000);
 }
 
 /** Install a catalog model version through the native Control operation. */

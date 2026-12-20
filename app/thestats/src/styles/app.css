@@ -485,6 +485,7 @@
 .version-card__meta { display:flex; gap:14px; margin-top:8px; font-size:12px; color:var(--ink-muted); flex-wrap:wrap; }
 .version-card__state.is-error { color:var(--danger, #b42318); }
 .version-card__actions { display:flex; gap:8px; align-items:center; flex-shrink:0; flex-wrap:wrap; }
+.storage-card code { font-size:12px; word-break:break-all; }
 .local-pack-card { margin-bottom:10px; }
 @media (max-width: 720px) {
   .version-card { flex-direction:column; }
