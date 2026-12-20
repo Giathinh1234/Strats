@@ -580,6 +580,12 @@ fn apply_strats_env(cmd: &mut Command, data_dir: Option<&Path>) {
         if std::env::var_os("STRATA_HOME").is_none() {
             cmd.env("STRATA_HOME", dir.join("home"));
         }
+        if std::env::var_os("STRATA_COMPONENTS_DIR").is_none() {
+            cmd.env("STRATA_COMPONENTS_DIR", dir.join("components"));
+        }
+        if std::env::var_os("STRATA_INSTALL_DIR").is_none() {
+            cmd.env("STRATA_INSTALL_DIR", dir.join("install"));
+        }
     }
 }
 
@@ -1661,6 +1667,8 @@ mod tests {
         std::env::set_var("STRATA_BIND", "0.0.0.0");
         std::env::remove_var("STRATA_SETTINGS_FILE");
         std::env::remove_var("STRATA_HOME");
+        std::env::remove_var("STRATA_COMPONENTS_DIR");
+        std::env::remove_var("STRATA_INSTALL_DIR");
         std::env::remove_var("STRATA_STRATS");
         let data_dir = res.join("data");
         let cmd = host_command(&res, PREFERRED_PORT, "s3cret", Some(&data_dir)).expect("a host command");
@@ -1674,6 +1682,8 @@ mod tests {
         assert_eq!(env.get("STRATA_STRATS").map(String::as_str), Some("1"));
         assert!(env.get("STRATA_SETTINGS_FILE").unwrap().ends_with("data/app-settings.json"));
         assert!(env.get("STRATA_HOME").unwrap().ends_with("data/home"));
+        assert!(env.get("STRATA_COMPONENTS_DIR").unwrap().ends_with("data/components"));
+        assert!(env.get("STRATA_INSTALL_DIR").unwrap().ends_with("data/install"));
         assert_eq!(env.get("STRATA_SHUTDOWN_TOKEN").map(String::as_str), Some("s3cret"));
         assert_eq!(env.get("STRATA_PACKAGED").map(String::as_str), Some("1"));
         assert_eq!(env.get("STRATA_NO_ACQUIRE").map(String::as_str), Some("1"));

@@ -15,6 +15,7 @@ import { createWriteStream, existsSync, readdirSync } from 'node:fs';
 import { readFile as readFileP, stat as statP } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolvePython } from './python-resolver.mjs';
+import { stratsDataRoot } from './model-directory-default.mjs';
 import { homedir, tmpdir, totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -54,7 +55,7 @@ export function pickQwen4Engine(home = homedir(), choice, exists = existsSync) {
  *  Each engine prefers its own set and falls back to the other when the
  *  preferred pack/shards are absent. Pure apart from injectable exists. */
 export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = existsSync) {
-  const docs = join(home, 'Documents', 'Strata');
+  const docs = stratsDataRoot({ home });
   const sets = {
     q2k: { pack: join(docs, 'packs', 'qwen4-q2k'), shardsDir: join(docs, 'qwen4-35b-a3b-q2k', 'UD-Q2_K_XL'), firstShard: 'Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf' },
     q4k: { pack: join(docs, 'packs', 'qwen4-q4k'), shardsDir: join(docs, 'qwen4-35b-a3b-q4k', 'UD-Q4_K_XL'), firstShard: 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf' },
@@ -75,7 +76,7 @@ export function pickQwen4Files(home = homedir(), engineId = 'legacy', exists = e
 }
 
 export function qwen4Paths(home = homedir(), { engineId = 'legacy', engine, files } = {}) {
-  const docs = join(home, 'Documents', 'Strata');
+  const docs = stratsDataRoot({ home });
   const chosen = files || pickQwen4Files(home, engineId);
   return {
     pack: chosen.pack,

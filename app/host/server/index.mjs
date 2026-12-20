@@ -11,7 +11,7 @@ import { saveSnapshot } from './snapshot.mjs';
 import { resolvePython, shellPrefix } from './python-resolver.mjs';
 import { chooseFolder, chooserUnavailable, typedFolder } from './folder-dialog.mjs';
 import { createLocalShare } from './local-share.mjs';
-import { workspaceBases } from './model-directory-default.mjs';
+import { defaultWorkspacePath, stratsFolderName } from './model-directory-default.mjs';
 import { createTaskService, validateTask } from './tasks.mjs';
 import { handleThermal } from './thermal.mjs';
 import { createAgentTaskRunner } from './agent/task-run.mjs';
@@ -129,17 +129,8 @@ const HOST = process.env.STRATA_BIND ?? '127.0.0.1';
 /* The folder chats work in when nothing else is chosen. It is never the app's own folder (the host is started inside its install
    directory, so `process.cwd()` was "host" in the sidebar and the agent could read and write the app): the person's own
    Documents\Strata\Workspace (the models folder is next to it, not in it), created on first use, unless STRATA_WORKSPACE names one. */
-function defaultWorkspace() {
-  if (process.env.STRATA_WORKSPACE) return resolve(process.env.STRATA_WORKSPACE);
-  const user = process.env.USERPROFILE ?? process.env.HOME ?? homedir();
-  for (const base of workspaceBases(user)) {                // #3749: the Documents folder the models folder uses
-    const dir = join(base, 'Strata', 'Workspace');
-    try { mkdirSync(dir, { recursive: true }); return dir; } catch { /* try the next place */ }
-  }
-  return user;
-}
-const WORKSPACE = defaultWorkspace();
-const WORKSPACE_NAME = process.env.STRATA_WORKSPACE ? basename(WORKSPACE) : 'Strata';
+const WORKSPACE = defaultWorkspacePath();
+const WORKSPACE_NAME = process.env.STRATA_WORKSPACE ? basename(WORKSPACE) : stratsFolderName();
 /** True for the app's own install/source folder or anything inside it. */
 const insideApp = path => { const rel = relative(ROOT, resolve(path)); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
 
@@ -159,6 +150,13 @@ const modelProviders = createModelProviders({ directory: store.DATA_DIR, knownTh
 const imageModels = createImageModels({ dataDir: store.DATA_DIR, modelsDir: () => store.MODELS_DIR, real: models.REAL, changed: value => hub.send('image-models', value) });
 /* The installed app ships Strata Control (python + strata_control) next to the host; a source checkout has none and keeps its older paths. */
 const CONTROL = findControl();
+// The Strats keeps its own components and install configs beside its settings/home
+// (never the shared ~/.local/share/strata folder), unless the caller pinned them.
+if (process.env.STRATA_STRATS === '1') {
+  const base = process.env.STRATA_HOME ? resolve(process.env.STRATA_HOME, '..') : join(homedir(), 'Library', 'Application Support', 'ai.strats.desktop');
+  if (!process.env.STRATA_COMPONENTS_DIR) process.env.STRATA_COMPONENTS_DIR = join(base, 'components');
+  if (!process.env.STRATA_INSTALL_DIR) process.env.STRATA_INSTALL_DIR = join(base, 'install');
+}
 const control = createControl({ control: CONTROL, log: line => console.log(line) });
 // Files a run as administrator made in Strata's own folders (owner Administrators) are given back to the user at every start; best effort, never blocks.
 if (control && process.platform === 'win32' && !process.env.STRATA_NO_REPAIR_ACCESS) void control.repairAccess().catch(() => {});

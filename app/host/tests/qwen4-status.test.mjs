@@ -18,7 +18,7 @@ test('qwen4 status: process parser finds only the custom engine', () => {
 });
 
 test('qwen4 status: command names the pack, both shards and the profile', () => {
-  const paths = qwen4Paths('/Users/giathinh');
+  const paths = qwen4Paths('/Users/giathinh', { engineId: 'fork', files: pickQwen4Files('/Users/giathinh', 'fork', () => true) });
   const command = buildQwen4Command(paths, [
     'Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf',
     'Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf',
@@ -52,7 +52,7 @@ test('qwen4 shards: sorted names still pick 00001 as native and 00002 as PLE', (
 });
 
 test('qwen4 launch: serve argv is the measured run in --serve mode', () => {
-  const paths = qwen4Paths('/Users/giathinh');
+  const paths = qwen4Paths('/Users/giathinh', { files: { quant: 'q4k', pack: '/Users/giathinh/Documents/Strata/packs/qwen4-q4k', shardsDir: '/Users/giathinh/Documents/Strata/qwen4-35b-a3b-q4k/UD-Q4_K_XL' } });
   const args = buildQwen4ServeArgs(paths, [
     'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
     'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf',
