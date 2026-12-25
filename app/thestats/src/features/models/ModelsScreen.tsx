@@ -3,6 +3,7 @@ import { useApp } from '../../core/store';
 import { DEMO_MODELS } from '../../core/demo';
 import { fmt, modelDisplayName, tok } from '../../core/format';
 import { cancelNativeOperation, hostHealth, installNativeModel, launchQwen4, listModels, loadNativeModel, machineGuardState, modelFolderTargets, nativeState, planModelsFolder, qwen4ContextRisk, qwen4EngineChoice, qwen4Status, startModelsFolder, stopQwen4, unloadNativeInstance, waitForNativeReady, type HostModels, type HostNativeState, type ModelFolderInfo, type ModelsFolderPlan, type Qwen4Context, type Qwen4Status, type Qwen4Variant } from '../../core/host';
+import { startFineTune, type FineTuneOptions } from '../../core/host/harness';
 import { buildGenerations, loadPolicy, type ModelGeneration, type ModelVersion } from './modelCatalog';
 import type { ModelInfo } from '../../core/types';
 import { Badge } from '../../ui/Badge';
@@ -92,6 +93,39 @@ function mapModels(library: HostModels | null, native: HostNativeState | null, d
 
 export function ModelsScreen() {
   const { settings, toast, navigate } = useApp();
+  const [tuneFor, setTuneFor] = useState<{ id: string; label: string } | null>(null);
+  const [tuneOpts, setTuneOpts] = useState<FineTuneOptions>({ mode: 'quick', use: 'chat', goal: 'speed' });
+  const [tuneBusy, setTuneBusy] = useState(false);
+  const [tuneJobId, setTuneJobId] = useState<string | null>(null);
+  const [tuneNote, setTuneNote] = useState('');
+  const startTune = async () => {
+    if (!tuneFor) return;
+    setTuneBusy(true); setTuneNote('Starting fine tune…');
+    try {
+      const started = await startFineTune(tuneFor.id, tuneOpts) as { id?: string; summary?: string };
+      setTuneJobId(started?.id ?? null);
+      setTuneNote(started?.summary ?? 'Fine tune started. Keep the Mac quiet while it measures.');
+    } catch (error) {
+      setTuneNote(error instanceof Error ? error.message : 'Could not start fine tune.');
+    } finally { setTuneBusy(false); }
+  };
+  useEffect(() => {
+    if (!tuneJobId) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void nativeState().then((state) => {
+        if (cancelled) return;
+        const job = state?.jobs?.find((item) => item.id === tuneJobId);
+        if (!job) return;
+        if (job.summary) setTuneNote(job.summary);
+        if (job.state === 'done' || job.state === 'error' || job.state === 'cancelled') {
+          setTuneNote(job.error ?? job.summary ?? (job.state === 'done' ? 'Fine tune finished.' : `Fine tune ${job.state}.`));
+          setTuneJobId(null);
+        }
+      });
+    }, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [tuneJobId]);
   const { telemetry } = useTelemetry();
   const [_models, setModels] = useState<ModelInfo[]>([]);
   void _models;
@@ -659,6 +693,7 @@ export function ModelsScreen() {
                         {version.installed ? (
                           <>
                             <Button variant="primary" size="sm" icon="play" disabled={disabled || loading === version.id} loading={loading === version.id} onClick={() => void useVersion(version, { afterInstall: false })}>Use now</Button>
+                            <Button variant="ghost" size="sm" icon="sparkles" disabled={tuneBusy} onClick={() => { setTuneNote(''); setTuneJobId(null); setTuneFor({ id: version.model || version.id, label: version.label }); }}>Fine tune</Button>
                             {version.instanceId ? <Button variant="ghost" size="sm" loading={unloading === version.id} onClick={() => void unload({ id: version.id, name: version.label, family: version.generationLabel, quant: version.model, sizeGb: version.downloadGb, context: 32768, tps: 0, loaded: true, instanceId: version.instanceId, installed: true, fit: version.fit, note: version.about } as ModelInfo)}>Unload</Button> : null}
                           </>
                         ) : (
@@ -772,6 +807,40 @@ export function ModelsScreen() {
           {tok(qwen4Context)} context · int8 KV about {fmt(riskyContext?.kvGb ?? 0, 1)} GB before weights and arena.
           {' '}Swap pressure on this machine is the risk we care about most; if the engine is killed, nothing is damaged.
         </p>
+      </Modal>
+      <Modal
+        open={Boolean(tuneFor)}
+        title={tuneFor ? `Fine tune ${tuneFor.label}` : 'Fine tune'}
+        onClose={() => { if (!tuneJobId) { setTuneFor(null); } }}
+        actions={(
+          <>
+            <Button variant="ghost" onClick={() => { setTuneFor(null); setTuneJobId(null); }} disabled={Boolean(tuneJobId)}>Close</Button>
+            <Button variant="primary" icon="sparkles" loading={tuneBusy} disabled={Boolean(tuneJobId)} onClick={() => void startTune()}>Start fine tune</Button>
+          </>
+        )}
+      >
+        <p className="fine">Finds the fastest settings for this GGUF model on this Mac and saves them as a tuning. Keep the Mac quiet while it measures. MLX files are not run by this engine, so they cannot be tuned here.</p>
+        <div className="row-actions">
+          <Segmented<NonNullable<FineTuneOptions['mode']>>
+            ariaLabel="Fine tune mode"
+            value={tuneOpts.mode ?? 'quick'}
+            onChange={(mode) => setTuneOpts((o) => ({ ...o, mode }))}
+            options={[{ value: 'quick', label: 'Quick' }, { value: 'thorough', label: 'Thorough' }]}
+          />
+          <Segmented<NonNullable<FineTuneOptions['goal']>>
+            ariaLabel="Fine tune goal"
+            value={tuneOpts.goal ?? 'speed'}
+            onChange={(goal) => setTuneOpts((o) => ({ ...o, goal }))}
+            options={[{ value: 'speed', label: 'Speed' }, { value: 'room', label: 'Leave RAM free' }]}
+          />
+          <Segmented<NonNullable<FineTuneOptions['use']>>
+            ariaLabel="Fine tune use"
+            value={tuneOpts.use ?? 'chat'}
+            onChange={(use) => setTuneOpts((o) => ({ ...o, use }))}
+            options={[{ value: 'chat', label: 'Chat' }, { value: 'coding', label: 'Coding' }]}
+          />
+        </div>
+        {tuneNote ? <p className="fine">{tuneNote}</p> : null}
       </Modal>
     </div>
   );

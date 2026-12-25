@@ -96,6 +96,21 @@ test('shell prefs: defaults, a valid port, automatic, a refused port, the tray, 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('The Strats refuses to save Strata\'s default port 47831', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strats-shell-prefs-'));
+  const had = Object.prototype.hasOwnProperty.call(process.env, 'STRATA_STRATS');
+  const before = process.env.STRATA_STRATS;
+  process.env.STRATA_STRATS = '1';
+  try {
+    const file = join(dir, 'shell-prefs.json');
+    assert.throws(() => writeShellPrefs({ port: 47831 }, file), /Port 47831 is used by Strata/);
+    assert.deepEqual(writeShellPrefs({ port: 47837 }, file), { port: 47837, tray: false, language: 'en' });
+  } finally {
+    if (had) process.env.STRATA_STRATS = before; else delete process.env.STRATA_STRATS;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the busy-port notice and the shell notifier come only from the shell', async () => {
   assert.deepEqual(parsePortNotice('busy:47831:51234'), { wanted: 47831, used: 51234 });
   assert.equal(parsePortNotice('busy:x:1'), null);

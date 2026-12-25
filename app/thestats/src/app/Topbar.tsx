@@ -6,6 +6,7 @@ const titles: Record<string, { eyebrow: string; title: string }> = {
   stats: { eyebrow: 'The Strats', title: 'Stats' },
   chat: { eyebrow: 'The Strats', title: 'Chat' },
   models: { eyebrow: 'The Strats', title: 'Models' },
+  server: { eyebrow: 'The Strats', title: 'Server' },
   settings: { eyebrow: 'The Strats', title: 'Settings' },
 };
 

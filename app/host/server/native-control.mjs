@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { draftingHint, NATIVE_FIELDS, APP_OWNED_FIELDS, withoutDraftLayer, withPromptCacheSpread, withoutPromptCacheSpread, resolveDrafter, validateNativeSettings, validateMcpServers, publicMcpServers, publicNativeEnv, restoreNativeEnv, mergeEnvChanges, speedSwitchRows } from './native-settings.mjs';
 import { validModelPort } from './ports.mjs';
-import { resourceSettings, saferStart, reserveChoice, validRamReserve, withRamReserve, launchBudgetArgs } from './native-resources.mjs';
+import { resourceSettings, saferStart, oversizeStreamingPlan, reserveChoice, validRamReserve, withRamReserve, launchBudgetArgs } from './native-resources.mjs';
 import { USER_KEY, capture as captureUserArgs, merge as mergeUserArgs, setFlag as setUserFlag, stamped as stampedUserArgs } from './native-user-args.mjs';
 import { resolvePython, venvPython } from './python-resolver.mjs';
 import os from 'node:os';
@@ -866,7 +866,7 @@ function macMemoryMeasure(pid){if(!Number.isInteger(Number(pid)))return null;try
    if(drafts?.split===true&&drafts.mtp_needed===true){noSplit=true;job.drafterNote=job.drafterNote??'The MTP drafter could not be downloaded.';job.summary='Loading the model…';emit();drafts=await draftPlan(args,configFile,{noSplit:true});}}
   /* A plain load (the Models screen's own Load carries its choice and fetches below): Auto on a set that has the tuned drafter fetches it now, so the start uses it. Not on this computer and not reachable: the MTP or the stock drafter runs as before. */
   if(args.downloadDrafter===true&&args.values?.drafting===undefined&&drafts?.needed===true){const got=await fetchAutoDrafter(job,args,configFile,drafts,{noSplit,after:'Loading the model…'});if(job.state!=='running')return;if(got){drafts=await draftPlan(args,configFile,{noSplit});if(job.drafterNote===MTP_OFFLINE_NOTE){job.drafterNote=undefined;emit();}}}
-  const drafterOffer=drafterOfferOf(drafts,config,args),drafterMissing=drafterOfferOf(drafts,config,args,true);const {cfg,resources,visionPreferences,parallelChoice,parallelNote:chosenNote,macMemory}=buildConfig(args,config,drafts?.choice??null);/* (a drafter that is not here and will not be fetched by this load: the MTP runs, and the request slots stay) */
+  const drafterOffer=drafterOfferOf(drafts,config,args),drafterMissing=drafterOfferOf(drafts,config,args,true);const {cfg,resources,visionPreferences,parallelChoice,parallelNote:chosenNote,macMemory}=buildConfig(args,config,drafts?.choice??null);const streamPlan=oversizeStreamingPlan(cfg,snapshot.hardware,modelArena(args.model));if(streamPlan)cfg.args=streamPlan.args;/* (a drafter that is not here and will not be fetched by this load: the MTP runs, and the request slots stay) */
   if(macMemory&&args.allowPressure===true){job.summary='Freeing inactive memory first…';emit();await macMemoryPressure(macMemory,args.model);}
   let parallelNote=chosenNote;
   await prepareDrafter(job,args,cfg,configFile,drafts,{noSplit});if(job.state!=='running')return;
@@ -885,6 +885,7 @@ function macMemoryMeasure(pid){if(!Number.isInteger(Number(pid)))return null;try
   if(job.state!=='running')return;
   writeFileSync(configPath,JSON.stringify(cfg,null,2),{mode:0o600});
   const instance={id,apiModelId,fingerprint,...(drafterOffer?{drafterOffer}:{}),...(drafterMissing?{drafterMissing}:{}),loadArgs:normalizeLoadArgs(args,cfg.port),context:entry.context??0,aliases:cfg.aliases??[],arch:isHy4(cfg)?'hy4flash':isInkling(cfg)?'inkling2_loop':isLing32(cfg)?LING32_ARCH:isQwen4(cfg)?QWEN4_ARCH:(cfg.arch??null),vision:isNativeStrata(cfg)&&!qwen4ReadsWithASection(cfg)?!!nativeStrataVisionShard(cfg):!!cfg.vision,...(isQwen4(cfg)?{visionReady:qwen4VisionReadyFor(cfg)}:{}),resourceProfile:cfg.ui_resource_profile??null,model:args.model,...(entry.custom===true?{custom:true}:{}),label:((entry.custom===true&&(entry.display_name||entry.model_name))||friendlyModelName(snapshot.catalog,args.model))??entry.model_name??args.model,port:cfg.port,gpus:Array.isArray(cfg.gpu)?cfg.gpu:cfg.gpu===undefined?[]:[cfg.gpu],status:'loading',phase:'loading',parallel:cfg.parallel??1,mcpServers:cfg.mcp_servers??cfg.mcpServers??{},mcpTimeoutS:cfg.mcp_timeout_s??null,key,configPath,loadedAt:new Date().toISOString(),metrics:null,error:null,...(picturesNote?{picturesNote}:{})};noteSharedLoad(args,cfg);
+  if(streamPlan){instance.streaming=streamPlan;instance.streamNote=streamPlan.words;}
   /* Another model on the same graphics card: the engine takes the card's free memory, so a second one usually finds none. Loading goes on (recommend, never force); if it fails, the reason is said. */
   const sharedWith=instance.gpus.length?[...instances.values()].find(i=>i.id!==id&&i.status!=='error'&&i.model!==args.model&&i.gpus.some(g=>instance.gpus.includes(g))):null;
   const sharedSentence=sharedWith?`GPU ${instance.gpus.find(g=>sharedWith.gpus.includes(g))+1} is already used by ${sharedWith.label}, so this model did not fit there. Load it on another GPU, or unload ${sharedWith.label} first.`:null;

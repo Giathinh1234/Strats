@@ -312,6 +312,8 @@ fn pick_port() -> Result<u16, String> {
 /// of it. The preferred port is fixed; only when something else holds it does the app fall back to a free one (and that
 /// launch starts with empty storage, as before).
 const PREFERRED_PORT: u16 = 47837;
+/// The original Strata app's default port. The Strats runs beside it and must never take this port, even from a saved preference.
+const STRATA_PORT: u16 = 47831;
 
 /// Set when the port the person (or the app) wanted was busy: "busy:<wanted>:<used>" (or "reserved:<wanted>:<used>" when nothing listens on it:
 /// the system keeps it back, #7244). The host gets it as STRATA_PORT_NOTICE and tells the
@@ -336,9 +338,14 @@ fn port_conflict_notice(wanted: u16, used: u16, bind_kind: std::io::ErrorKind) -
     }
 }
 
+fn strats_wanted_port(prefs: &shell::Prefs) -> u16 {
+    let wanted = shell::wanted_port(prefs, PREFERRED_PORT);
+    if wanted == STRATA_PORT { PREFERRED_PORT } else { wanted }
+}
+
 fn pick_stable_port() -> Result<u16, String> {
     // The person may have chosen a port in Settings (shell-prefs.json); otherwise the app's usual one.
-    let wanted = shell::wanted_port(&shell::read_prefs(), PREFERRED_PORT);
+    let wanted = strats_wanted_port(&shell::read_prefs());
     *PORT_NOTICE.lock().unwrap() = None;
     match TcpListener::bind(("127.0.0.1", wanted)) {
         Ok(listener) => {
@@ -1525,6 +1532,16 @@ mod tests {
         let host = answer_with(r#"{"ok":true,"uptimeSec":2,"backend":"none","engine":null,"clients":0}"#);
         assert_eq!(health_answer(host), identity::Answer::AppHost);
         assert!(wait_for_health(host, Duration::from_secs(5), || None).is_ok());
+    }
+
+    #[test]
+    fn the_strats_never_takes_the_original_strata_port() {
+        let default = shell::Prefs::default();
+        assert_eq!(strats_wanted_port(&default), PREFERRED_PORT);
+        let old_strata = shell::Prefs { port: STRATA_PORT, ..shell::Prefs::default() };
+        assert_eq!(strats_wanted_port(&old_strata), PREFERRED_PORT);
+        let chosen = shell::Prefs { port: 47900, ..shell::Prefs::default() };
+        assert_eq!(strats_wanted_port(&chosen), 47900);
     }
 
     #[test]

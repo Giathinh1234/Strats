@@ -77,12 +77,16 @@ export async function checkComponentUpdates({ control, appUpdater = null, appVer
   else if (engine.status === 'wrong-make') Object.assign(engineView, { status: 'unavailable', message: engine.note ?? 'Nothing was changed: the update was for another make of graphics card.', details: (engine.reasons ?? []).join('\n') || undefined });
   else if (engine.status === 'not-in-feed') Object.assign(engineView, { status: 'current', message: 'No engine update is listed right now.' });
   else Object.assign(engineView, { status: 'unavailable', message: "There isn't an engine for this PC's graphics card yet.", details: (engine.reasons ?? []).join('\n') || undefined });
+  /* The Strats is a fork: Control's report.app is upstream Strata's version (for example 0.2.35) and must never be
+     offered or installed here, or pressing Update would download upstream Strata over The Strats. The app's own row
+     therefore comes only from the shell's signed updater pointed at The Strats' fork feed. Engine and Control
+     component updates still come from Control's report below. */
   const control_ = report.control ?? {};
-  const app = report.app ?? {};
-  let appNew = app.status === 'available' ? app.offered : null;
-  let appNotes = app.notes ?? '';
-  let appCheckFailed = null;   // the shell's own (Tauri) check threw: before this, the Settings check hid it and showed only Control's text
+  let appNew = null;
+  let appNotes = '';
+  let appCheckFailed = null;   // the shell's own (Tauri) check threw for a real reason (not "no fork feed yet")
   let appCannot = null;   // browser mode: the app window's updater is not running, so the app itself cannot be updated from here
+  let appNoFeed = false;
   let installPathWarning = null;
   if (appUpdater) {
     try {
@@ -92,15 +96,18 @@ export async function checkComponentUpdates({ control, appUpdater = null, appVer
       installPathWarning = formatInstallPathWarning(verdict);
     } catch (error) {
       if (error?.code === 'app-update-unavailable' && appUpdater.unavailable) appCannot = appUpdater.unavailable;
-      else appCheckFailed = String(error?.message ?? error ?? 'The app update check failed.');   // the app's own check did not work: say so, raw text behind Details
+      else if (/404|not found|no release|could not fetch a valid release|release json|failed to lookup address/i.test(String(error?.message ?? ''))) appNoFeed = true;
+      else appCheckFailed = String(error?.message ?? error ?? 'The app update check failed.');
     }
   }
-  const controlNew = control_.status === 'available' ? control_.offered : null;
-  const strata = { installedVersion: appVersion ?? control_.installed ?? control.version ?? null, canInstall: !!((appNew && !appCannot) || controlNew) };
-  const appCheckLine = "Strata couldn't check for a new version of the app itself. Try again later.";
-  if (appNew || controlNew) Object.assign(strata, { status: 'available', latestVersion: appNew ?? controlNew, message: `A new version of Strata is available.${appNotes ? ` ${appNotes}` : ''}${appNew && appCannot ? ` ${appCannot}` : ''}${appCheckFailed ? ` ${appCheckLine}` : ''}` });
+  const strata = { installedVersion: appVersion ?? control_.installed ?? control.version ?? null, canInstall: !!(appNew && !appCannot) };
+  const appCheckLine = "The Strats couldn't check for a new version of the app itself. Try again later.";
+  if (appNew) Object.assign(strata, { status: 'available', latestVersion: appNew, message: `A new version of The Strats is available.${appNotes ? ` ${appNotes}` : ''}${appCannot ? ` ${appCannot}` : ''}` });
   else if (appCheckFailed) Object.assign(strata, { status: 'error', message: appCheckLine });
-  else Object.assign(strata, { status: 'current', message: 'Strata is up to date.' });
+  else if (appCannot) Object.assign(strata, { status: 'current', message: `The Strats app can't be updated in browser mode. Engine and component updates still work.` });
+  else if (!appUpdater) Object.assign(strata, { status: 'current', message: 'The Strats app updates from its own fork release feed when one is published.' });
+  else if (appNoFeed) Object.assign(strata, { status: 'current', message: 'No The Strats app release feed is published yet. Engine and component updates are checked below.' });
+  else Object.assign(strata, { status: 'current', message: 'The Strats is up to date.' });
   if (appCheckFailed) strata.details = appCheckFailed;
   if (installPathWarning) strata.installPathWarning = installPathWarning;
   return { checkedAt, feed: report.feed, strata, engine: engineView, serving: report.serving ?? [] };

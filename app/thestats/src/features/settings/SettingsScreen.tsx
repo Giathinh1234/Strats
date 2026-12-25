@@ -196,7 +196,7 @@ export function SettingsScreen() {
         <Card className="update-card">
           <CardHead
             title="Updates"
-            hint="The Strats v0.1.2 · fork"
+            hint="The Strats v0.1.2 · fork build"
             icon={<Icon name="refresh" size={18} />}
             action={<Badge tone={updateCheck?.strata?.status === 'available' ? 'warn' : updateCheck?.strata?.status === 'current' ? 'accent' : 'muted'} dot>{updateCheck?.strata?.status === 'available' ? 'update available' : updateCheck?.strata?.status === 'current' ? 'up to date' : updateCheck ? 'checked' : 'not checked'}</Badge>}
           />
@@ -209,7 +209,7 @@ export function SettingsScreen() {
           {updateNote ? <p className="fine">{updateNote}</p> : null}
           <div className="row-actions">
             <Button variant="secondary" icon="refresh" loading={updateBusy} onClick={() => void checkUpdatesNow()}>Check for updates</Button>
-            <Button variant="primary" icon="download" loading={updateBusy} disabled={!updateCheck?.strata?.canInstall} onClick={() => void installUpdateNow()}>Update Strata</Button>
+            <Button variant="primary" icon="download" loading={updateBusy} disabled={!updateCheck?.strata?.canInstall} onClick={() => void installUpdateNow()}>Update The Strats</Button>
             <Button variant="ghost" icon="shield" onClick={toggleAutoUpdate}>{autoUpdate ? 'Auto-check: on' : 'Auto-check: off'}</Button>
             <a
               className="btn btn--ghost"

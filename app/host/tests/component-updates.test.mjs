@@ -116,8 +116,9 @@ test('the Settings check says so, in plain words, when the own update check of t
   assert.doesNotMatch(nothing.strata.message, /decoding|http|latest\.json/, 'no raw text in the main line');
   assert.match(nothing.strata.details, /error decoding response body/);
   const withControl = await checkComponentUpdates({ control: feed({ installed: '0.2.5', offered: '0.2.6', status: 'available' }), appUpdater: failing, appVersion: '0.2.5' });
-  assert.equal(withControl.strata.status, 'available');
-  assert.match(withControl.strata.message, /new version of Strata is available.*couldn't check for a new version of the app itself/s);
+  assert.equal(withControl.strata.status, 'error', 'an upstream Strata app offer is not an update for The Strats');
+  assert.match(withControl.strata.message, /couldn't check for a new version of the app itself/);
+  assert.doesNotMatch(withControl.strata.message, /new version of Strata is available/);
   assert.match(withControl.strata.details, /decoding/);
   const fine = await checkComponentUpdates({ control: feed(), appUpdater: { check: async () => ({ available: false }) }, appVersion: '0.2.5' });
   assert.equal(fine.strata.status, 'current');
@@ -159,7 +160,7 @@ test('the Settings update check maps the feed to the existing result shape', asy
   result = await checkComponentUpdates({ control: make(report()), appUpdater, appVersion: '0.1.0' });
   assert.equal(result.strata.status, 'available');
   assert.equal(result.strata.latestVersion, '0.2.0');
-  assert.match(result.strata.message, /new version of Strata is available\. Faster starts/);
+  assert.match(result.strata.message, /new version of The Strats is available\. Faster starts/);
 });
 
 test('the shell bridge client exists only inside the desktop app, speaks to loopback with the token, and polls to the end', async () => {

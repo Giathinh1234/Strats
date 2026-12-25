@@ -105,6 +105,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { nativeGateway, autoLoadModel } from './native-gateway.mjs';
 import { nativeModelEntries, nativeSummary } from './native-models.mjs';
 import { harnessInfo } from './harness-info.mjs';
+import { handleMcpHttp } from './mcp-http.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
 import { findFreePort, listenProblem } from './ports.mjs';
@@ -1183,6 +1184,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (path === '/mcp') {
+      return await handleMcpHttp({ req, res, readBody, ctx: { port: PORT, appVersion: appVersionToShow(appVersion(), native.state().version), getState: () => native.state(), qwen4: () => qwen4ModelEntry(), fetcher: fetch, timeoutMs: 600000 } });
+    }
     if (path.startsWith('/api/')) {
       const modelOperation = !['GET', 'OPTIONS'].includes(method) && /^\/api\/(models|local-models|runtime|image-models|engine|native)(\/|$)/.test(path) && !['/api/runtime/plan', '/api/engine/validate', '/api/local-models/inspect'].includes(path);
       if (modelOperation) modelOperations++;

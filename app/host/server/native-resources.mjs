@@ -163,6 +163,27 @@ export function engineKnowsRamKeep(version){
 export const engineVersionOfExe=exe=>{const m=/engine[\\/](\d+(?:\.\d+)+)-/.exec(String(exe??''));return m?m[1]:null;};
 
 
+/**
+ * Oversized models stream their experts from the SSD on this launch: when the
+ * model's expert store does not fit this Mac's RAM with room to spare (the same
+ * "experts + 10 GB" rule setup uses) and the config has no memory mode of its
+ * own, add --resident-budget-gib to the launch copy only. Nothing is saved over
+ * the person's file; Qwen4/Hy4/Inkling/Ling have their own engines and rules.
+ */
+export function oversizeStreamingPlan(config, hardware, model) {
+ if(!config||isHy4(config)||isLing32(config)||isQwen4(config)||isNativeStrata(config))return null;
+ const args=Array.isArray(config.args)?config.args:[];
+ if(['--mmap-experts','--resident-experts','--resident-budget-gib','--ram-keep-gib'].some(f=>args.includes(f)))return null;
+ if(config.env?.STRATA_RAM_KEEP_GIB||config.env?.STRATA_RESIDENT_HEADROOM_GIB)return null;
+ const ram=Number(hardware?.ram_gb)||0,arena=Number(model?.arenaGb)||0;
+ if(!(ram>0)||!(arena>0))return null;
+ if(ram*.8>=arena+10)return null;
+ const keep=Math.max(4,Math.min(Math.floor(ram*.5)-4,32));
+ const budget=Math.max(2,Math.min(keep,Math.floor(arena)-1));
+ if(budget>=arena)return null;
+ return {args:[...args,'--resident-budget-gib',String(budget)],budgetGb:budget,streaming:true,words:`Streams from the SSD (${budget} GB kept in RAM): this model is too big for this Mac to keep all of it in memory.`};
+}
+
 /* One automatic second try after a start that died. Returns null when there is nothing safer to try (the caller then reports the first
    failure as it was) or {config, words, detail}: the same run config with ONE safer memory setting, a sentence for the user and the
    technical line for Details. The caller tries once and never again, and does not save this config. */

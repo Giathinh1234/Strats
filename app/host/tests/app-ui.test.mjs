@@ -82,8 +82,8 @@ test('update check in browser mode: the app part says it cannot be done here, en
   const control = { version: '0.1.0', updateCheck: async () => ({ app: { status: 'available', offered: '0.2.0', notes: 'Faster.' }, engine: { status: 'current', installed: { version: '1' } }, control: { status: 'current' } }) };
   const browser = createAppUi({ env: { STRATA_UI_MODE: 'browser' } });
   const inBrowser = await checkComponentUpdates({ control, appUpdater: browser.updater, appVersion: '0.1.0' });
-  assert.equal(inBrowser.strata.status, 'available');
-  assert.equal(inBrowser.strata.canInstall, false);
+  assert.equal(inBrowser.strata.status, 'current');
+  assert.equal(inBrowser.strata.canInstall, false, 'upstream Strata app updates are never offered for The Strats');
   assert.match(inBrowser.strata.message, /can't be updated in browser mode/);
   // the same check with the window's updater in place offers the update as before
   const windowed = createAppUi({ env: { STRATA_UI_MODE: 'window', ...bridgeEnv }, createUpdater: ({ env }) => env.STRATA_SHELL_BRIDGE ? { check: async () => ({ available: true, version: '0.2.0', notes: 'Faster.' }), install: async () => {} } : null });

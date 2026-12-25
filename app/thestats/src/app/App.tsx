@@ -7,6 +7,7 @@ import { TelemetryProvider } from '../core/telemetry';
 const StatsScreen = lazy(() => import('../features/stats/StatsScreen').then((m) => ({ default: m.StatsScreen })));
 const ChatScreen = lazy(() => import('../features/chat/ChatScreen').then((m) => ({ default: m.ChatScreen })));
 const ModelsScreen = lazy(() => import('../features/models/ModelsScreen').then((m) => ({ default: m.ModelsScreen })));
+const ServerScreen = lazy(() => import('../features/server/ServerScreen').then((m) => ({ default: m.ServerScreen })));
 const SettingsScreen = lazy(() => import('../features/settings/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
 import { ThermalPermissionDialog } from '../features/thermal/ThermalPermissionDialog';
 import { SetupLinkDialog } from '../features/setup/SetupLinkDialog';
@@ -59,7 +60,7 @@ function Shell() {
         <main className="content">
           <Boundary key={route}>
             <Suspense fallback={<div className="screen"><p className="fine">Loading…</p></div>}>
-              {route === 'stats' ? <StatsScreen /> : route === 'chat' ? <ChatScreen /> : route === 'models' ? <ModelsScreen /> : <SettingsScreen />}
+              {route === 'stats' ? <StatsScreen /> : route === 'chat' ? <ChatScreen /> : route === 'models' ? <ModelsScreen /> : route === 'server' ? <ServerScreen /> : <SettingsScreen />}
             </Suspense>
           </Boundary>
         </main>

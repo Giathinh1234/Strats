@@ -37,7 +37,7 @@ interface AppValue {
   closeThermal: () => void;
 }
 
-const ROUTES: Route[] = ['stats', 'chat', 'models', 'settings'];
+const ROUTES: Route[] = ['stats', 'chat', 'models', 'server', 'settings'];
 const KEY = 'thestats.prefs.v1';
 
 function readPersisted(): Persisted {

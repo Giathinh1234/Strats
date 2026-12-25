@@ -12,7 +12,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { componentsDirectory } from './control-runtime.mjs';
 
-export const DEFAULT_PORT = process.env.STRATA_STRATS === '1' ? 47837 : 47831;
+export const STRATA_PORT = 47831;
+export const STRATS_PORT = 47837;
+export const DEFAULT_PORT = process.env.STRATA_STRATS === '1' ? STRATS_PORT : STRATA_PORT;
 export const LANGUAGES = ['en', 'zh', 'ja', 'de', 'fr', 'es', 'ru', 'pt', 'ko', 'he'];
 export const DEFAULTS = Object.freeze({ port: 0, tray: false, language: 'en' });
 
@@ -48,6 +50,7 @@ export function writeShellPrefs(patch, file = shellPrefsFile()) {
   if (patch && 'port' in patch) {
     const wanted = patch.port === null || patch.port === '' || patch.port === 0 ? 0 : Number(patch.port);
     if (wanted !== 0 && !validPort(wanted)) throw new Error('Choose a port between 1024 and 65535, or leave it empty to let Strata choose.');
+    if (wanted === STRATA_PORT && process.env.STRATA_STRATS === '1') throw new Error('Port 47831 is used by Strata. The Strats uses port 47837 by default; choose another port.');
     next.port = wanted;
   }
   if (patch && 'tray' in patch) next.tray = patch.tray === true;

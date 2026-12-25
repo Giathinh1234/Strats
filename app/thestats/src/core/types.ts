@@ -1,4 +1,4 @@
-export type Route = 'stats' | 'chat' | 'models' | 'settings';
+export type Route = 'stats' | 'chat' | 'models' | 'server' | 'settings';
 export type Theme = 'light' | 'dark' | 'system';
 export type Pressure = 'nominal' | 'fair' | 'serious' | 'critical';
 export type Consent = 'unknown' | 'granted' | 'denied';

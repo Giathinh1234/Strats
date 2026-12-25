@@ -28,10 +28,12 @@ export function harnessInfo({ port, state, qwen4 } = {}) {
   }
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
+    mcpUrl: `http://127.0.0.1:${port}/mcp`,
     apiKeyRequired: false,
     tools: true,
     autoStart: true,
+    background: true,
     models,
-    note: 'Send OpenAI-style chat completions to baseUrl. An installed model is loaded automatically on first use; tool definitions are forwarded.',
+    note: 'Send OpenAI-style chat completions to baseUrl, or connect an MCP client to mcpUrl. It runs in the app background without loading a model until a request names one; tool definitions are forwarded.',
   };
 }

@@ -4,10 +4,11 @@ import { useTelemetry } from '../core/telemetry';
 import { fmt, modelDisplayName } from '../core/format';
 import { Icon, type IconName } from '../ui/Icon';
 
-const items: Array<{ route: 'stats' | 'chat' | 'models' | 'settings'; label: string; icon: IconName; hint: string }> = [
+const items: Array<{ route: 'stats' | 'chat' | 'models' | 'server' | 'settings'; label: string; icon: IconName; hint: string }> = [
   { route: 'stats', label: 'Stats', icon: 'stats', hint: 'Live telemetry' },
   { route: 'chat', label: 'Chat', icon: 'chat', hint: 'Talk to the model' },
   { route: 'models', label: 'Models', icon: 'models', hint: 'Library and fit' },
+  { route: 'server', label: 'Server', icon: 'layers', hint: 'API, MCP and harness' },
   { route: 'settings', label: 'Settings', icon: 'settings', hint: 'Budget and consent' },
 ];
 
