@@ -1,0 +1,119 @@
+namespace strats_blood_sidecar
+
+@derive(std.Json)
+struct SizeInput {
+    id: str
+    model: str
+    engine_min: str
+    minimum_truthy: bool
+    lacks_program: bool
+}
+
+@derive(std.Json)
+struct SizeEval {
+    needs_newer_engine: bool
+    refusal: Option<str>
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn parse_engine_version(value: str) -> Option<Vec<u64>> {
+    let len = value.len()
+    let i: u64 = 0
+    while i < len && is_space(value.byte(i)) {
+        i += 1
+    }
+    if i < len && value.byte(i) == 118 {
+        i += 1
+    }
+    if i >= len || !is_digit(value.byte(i)) {
+        return .None
+    }
+    let parts = Vec.new<u64>()
+    while parts.len() < 4 {
+        let number: u64 = 0
+        while i < len && is_digit(value.byte(i)) {
+            number = number * 10 + (value.byte(i) - 48).to_u64()
+            i += 1
+        }
+        parts.push(number)
+        if parts.len() == 4 || i + 1 >= len || value.byte(i) != 46 || !is_digit(value.byte(i + 1)) {
+            break
+        }
+        i += 1
+    }
+    .Some(parts)
+}
+
+priv fn version_less(have: Vec<u64>, need: Vec<u64>) -> bool {
+    let i: u64 = 0
+    while i < 4 {
+        let a: u64 = if i < have.len() { have[i] } else { 0 }
+        let b: u64 = if i < need.len() { need[i] } else { 0 }
+        if a != b {
+            return a < b
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn engine_too_old(installed: str, minimum: str, minimum_truthy: bool, source_local: bool) -> bool {
+    if !minimum_truthy || source_local {
+        return false
+    }
+    let have = parse_engine_version(installed)
+    let need = parse_engine_version(minimum)
+    if have is .Some(h) {
+        if need is .Some(n) {
+            return version_less(h, n)
+        }
+    }
+    false
+}
+
+priv fn evaluate_size(engine_version: str, source_local: bool, size: SizeInput) -> SizeEval {
+    let too_old = engine_too_old(engine_version, size.engine_min, size.minimum_truthy, source_local)
+    let needs = size.lacks_program || too_old
+    if !needs {
+        return SizeEval { needs_newer_engine: false, refusal: .None }
+    }
+    if size.lacks_program {
+        return SizeEval {
+            needs_newer_engine: true,
+            refusal: .Some("This model needs a newer engine: ${size.model} runs on a program the installed engine does not have yet. Update the engine in Settings, then try again."),
+        }
+    }
+    SizeEval {
+        needs_newer_engine: true,
+        refusal: .Some("This model needs a newer engine: ${size.model} needs engine ${size.engine_min} or newer, and this one is ${engine_version}. Update the engine in Settings, then try again."),
+    }
+}
+
+priv fn evaluate_engine_sizes(engine_version: str, source_local: bool, sizes: Vec<SizeInput>) -> Vec<SizeEval> {
+    let result = Vec.new<SizeEval>()
+    let i: u64 = 0
+    while i < sizes.len() {
+        result.push(evaluate_size(engine_version, source_local, sizes[i]))
+        i += 1
+    }
+    result
+}
+
+priv fn refusal_for(engine_version: str, source_local: bool, sizes: Vec<SizeInput>, model_id: str) -> Option<str> {
+    let i: u64 = 0
+    while i < sizes.len() {
+        if sizes[i].id == model_id {
+            let evaluated = evaluate_size(engine_version, source_local, sizes[i])
+            return evaluated.refusal
+        }
+        i += 1
+    }
+    .None
+}

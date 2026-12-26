@@ -1,0 +1,84 @@
+namespace strats_blood_sidecar
+
+test "parses engine version prefixes like the Node regex" {
+    let a = parse_engine_version("0.1.74")
+    if a is .Some(parts) {
+        assert parts.len() == 3
+        assert parts[0] == 0
+        assert parts[1] == 1
+        assert parts[2] == 74
+    } else {
+        assert false
+    }
+    let b = parse_engine_version("v1.2.3")
+    if b is .Some(parts) {
+        assert parts.len() == 3
+        assert parts[0] == 1
+        assert parts[1] == 2
+        assert parts[2] == 3
+    } else {
+        assert false
+    }
+    let c = parse_engine_version("1.2.3.4.5")
+    if c is .Some(parts) {
+        assert parts.len() == 4
+        assert parts[3] == 4
+    } else {
+        assert false
+    }
+    let d = parse_engine_version(" \t0.2.30")
+    if d is .Some(parts) {
+        assert parts.len() == 3
+        assert parts[2] == 30
+    } else {
+        assert false
+    }
+    assert parse_engine_version("").is_none()
+    assert parse_engine_version("abc").is_none()
+    assert parse_engine_version("v").is_none()
+}
+
+test "compares engine versions with the local/unreadable exceptions" {
+    assert engine_too_old("0.1.45", "0.1.45.1", true, false)
+    assert !engine_too_old("0.1.46", "0.1.45.1", true, false)
+    assert !engine_too_old("0.1.45", "0.1.45.1", true, true)
+    assert !engine_too_old("0.1.45", "", false, false)
+    assert !engine_too_old("", "0.1.45.1", true, false)
+    assert !engine_too_old("0.1.45", "not a version", true, false)
+}
+
+test "evaluates catalog sizes with exact refusal messages" {
+    let sizes = Vec.new<SizeInput>()
+    sizes.push(SizeInput { id: "gyro-s", model: "Gyro S", engine_min: "0.1.45.1", minimum_truthy: true, lacks_program: false })
+    sizes.push(SizeInput { id: "qwen4-35b-a3b-compact", model: "Qwen4 Compact", engine_min: "", minimum_truthy: false, lacks_program: true })
+    sizes.push(SizeInput { id: "current", model: "Current", engine_min: "0.1.44", minimum_truthy: true, lacks_program: false })
+    let evals = evaluate_engine_sizes("0.1.45", false, sizes)
+    assert evals.len() == 3
+    assert evals[0].needs_newer_engine
+    if evals[0].refusal is .Some(message) {
+        assert message == "This model needs a newer engine: Gyro S needs engine 0.1.45.1 or newer, and this one is 0.1.45. Update the engine in Settings, then try again."
+    } else {
+        assert false
+    }
+    assert evals[1].needs_newer_engine
+    if evals[1].refusal is .Some(message) {
+        assert message == "This model needs a newer engine: Qwen4 Compact runs on a program the installed engine does not have yet. Update the engine in Settings, then try again."
+    } else {
+        assert false
+    }
+    assert !evals[2].needs_newer_engine
+    assert evals[2].refusal.is_none()
+}
+
+test "refusal lookup finds only the requested size and keeps non-ASCII names" {
+    let sizes = Vec.new<SizeInput>()
+    sizes.push(SizeInput { id: "café-model", model: "Café 模型", engine_min: "9.0", minimum_truthy: true, lacks_program: false })
+    let found = refusal_for("1.0", false, sizes, "café-model")
+    if found is .Some(message) {
+        assert message == "This model needs a newer engine: Café 模型 needs engine 9.0 or newer, and this one is 1.0. Update the engine in Settings, then try again."
+    } else {
+        assert false
+    }
+    assert refusal_for("1.0", false, sizes, "missing").is_none()
+    assert refusal_for("10.0", false, sizes, "café-model").is_none()
+}

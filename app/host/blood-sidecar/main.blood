@@ -22,14 +22,71 @@ struct SlotCacheResponse {
     result: u64
 }
 
-fn write_error(message: str) -> u8 needs { std.sys.Stdio } {
-    let body = std.json.encode(ErrorResponse { ok: false, error: message.clone() })
+@derive(std.Json)
+struct ParseVersionInput {
+    value: str
+}
+
+@derive(std.Json)
+struct ParseVersionResponse {
+    ok: bool
+    result: Option<Vec<u64>>
+}
+
+@derive(std.Json)
+struct TooOldInput {
+    installed: str
+    minimum: str
+    minimum_truthy: bool
+    source_local: bool
+}
+
+@derive(std.Json, Copy)
+struct BoolResponse {
+    ok: bool
+    result: bool
+}
+
+@derive(std.Json)
+struct EvaluateInput {
+    engine_version: str
+    source_local: bool
+    sizes: Vec<SizeInput>
+}
+
+@derive(std.Json)
+struct EvaluateResponse {
+    ok: bool
+    result: Vec<SizeEval>
+}
+
+@derive(std.Json)
+struct RefusalInput {
+    engine_version: str
+    source_local: bool
+    sizes: Vec<SizeInput>
+    model_id: str
+}
+
+@derive(std.Json)
+struct OptionalStringResponse {
+    ok: bool
+    result: Option<str>
+}
+
+fn write_body(raw: str) -> u8 needs { std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out("${body}\n")?
-        2
+        std.sys.Stdio.write_out("${raw}\n")?
+        0
     } catch {
         std.sys.IoError { .. } => 2,
     }
+}
+
+fn write_error(message: str) -> u8 needs { std.sys.Stdio } {
+    let body = std.json.encode(ErrorResponse { ok: false, error: message.clone() })
+    let _status = write_body(body)
+    2
 }
 
 fn slot_cache_mib_command(raw: str) -> u8 needs { std.sys.Stdio } {
@@ -40,12 +97,51 @@ fn slot_cache_mib_command(raw: str) -> u8 needs { std.sys.Stdio } {
     }
     let result = slot_cache_mib(input.multi_slot, input.ram_valid, input.ram_gb, input.has_configured, input.configured_valid, input.configured)
     let body = std.json.encode(SlotCacheResponse { ok: true, result })
-    try {
-        std.sys.Stdio.write_out("${body}\n")?
-        0
+    write_body(body)
+}
+
+fn engine_parse_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: ParseVersionInput = try {
+        std.json.decode<ParseVersionInput>(raw)?
     } catch {
-        std.sys.IoError { .. } => 2,
+        std.json.Bad { .. } => { return write_error("invalid input for engine-version.parse") },
     }
+    let result = parse_engine_version(input.value)
+    let body = std.json.encode(ParseVersionResponse { ok: true, result })
+    write_body(body)
+}
+
+fn engine_too_old_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: TooOldInput = try {
+        std.json.decode<TooOldInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for engine-version.too-old") },
+    }
+    let result = engine_too_old(input.installed, input.minimum, input.minimum_truthy, input.source_local)
+    let body = std.json.encode(BoolResponse { ok: true, result })
+    write_body(body)
+}
+
+fn engine_evaluate_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: EvaluateInput = try {
+        std.json.decode<EvaluateInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for engine-version.evaluate") },
+    }
+    let result = evaluate_engine_sizes(input.engine_version, input.source_local, input.sizes)
+    let body = std.json.encode(EvaluateResponse { ok: true, result })
+    write_body(body)
+}
+
+fn engine_refusal_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: RefusalInput = try {
+        std.json.decode<RefusalInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for engine-version.refusal") },
+    }
+    let result = refusal_for(input.engine_version, input.source_local, input.sizes, input.model_id)
+    let body = std.json.encode(OptionalStringResponse { ok: true, result })
+    write_body(body)
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -62,6 +158,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     }
     if command == "slot-cache.mib" {
         return slot_cache_mib_command(raw)
+    }
+    if command == "engine-version.parse" {
+        return engine_parse_command(raw)
+    }
+    if command == "engine-version.too-old" {
+        return engine_too_old_command(raw)
+    }
+    if command == "engine-version.evaluate" {
+        return engine_evaluate_command(raw)
+    }
+    if command == "engine-version.refusal" {
+        return engine_refusal_command(raw)
     }
     write_error("unknown command")
 }
