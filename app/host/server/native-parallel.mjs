@@ -18,6 +18,10 @@
  * This module keeps the request realistic so the expert cache is not squeezed for a count that could not run.
  */
 
+import { bloodEnabled, withBlood } from './blood-sidecar.mjs';
+
+const JS_FALLBACK = Symbol('js-fallback');
+
 export const DEFAULT_SLOTS = 4;
 /** What the person is told when DFlash2 is chosen and nobody picked a number of requests (strata_control/drafting.py ONE_REQUEST_NOTE). */
 export const DFLASH2_NOTE = 'DFlash2 answers one request at a time, so Strata set this model to one request at a time.';
@@ -74,14 +78,14 @@ export const BATCH_MTP_MARGIN_GB = 2;
 const argValue = (args, flag) => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined; };
 
 /** Graphics memory (GB) one slot's session takes at `context` tokens. Flash-Next: 12 attention layers; Qwen3.6: 45 KB per token. */
-export function slotGb({ context, kv = 'int8', family = 'flash' }) {
+function slotGbJs({ context, kv = 'int8', family = 'flash' }) {
   const ctx = Number(context) > 0 ? Number(context) : 32768;
   if (family === 'q36') return (ctx * 45_000) / 1e9 + 0.07;
   return (ctx * 12 * (kv === 'q4_0' ? 1150 : 2100)) / 1e9 + 0.17; // measured on the 0.1.45 engine: 0.92 GiB per slot at 32K
 }
 
 /** What the saved settings say about the engine, read from the config (never from the screen). */
-export function engineFacts(config = {}) {
+function engineFactsJs(config = {}) {
   const args = Array.isArray(config.args) ? config.args.map(String) : [];
   const context = Number(argValue(args, '--max-context') ?? argValue(args, '--context') ?? config.max_context ?? config.context) || null;
   const kv = /q4/i.test(argValue(args, '--kv') ?? argValue(args, '--kv-type') ?? '') ? 'q4_0' : 'int8';
@@ -104,9 +108,9 @@ export function engineFacts(config = {}) {
  * @param {string} [input.drafter]         the drafter this load runs (resolveDrafter): with dflash2 the app fills in one request at a time unless the person chose a number
  * @returns {{slots:number, batchMtp:boolean, explicit:boolean, requested:number, note:string|null, slotGb:number}}
  */
-export function chooseParallel({ config = {}, values = {}, hardware = null, requested = DEFAULT_SLOTS, drafter = null }) {
-  const facts = engineFacts(config);
-  const slot = slotGb({ context: facts.context, kv: facts.kv, family: facts.family });
+function chooseParallelJs({ config = {}, values = {}, hardware = null, requested = DEFAULT_SLOTS, drafter = null }) {
+  const facts = engineFactsJs(config);
+  const slot = slotGbJs({ context: facts.context, kv: facts.kv, family: facts.family });
   const chosen = values.parallel !== undefined && values.parallel !== null ? Number(values.parallel)
     : config.parallel !== undefined && config.parallel !== null ? Number(config.parallel) : null;
   // A number someone chose (including 1) is the person's decision, and so is an explicit --batch in the engine arguments.
@@ -137,6 +141,117 @@ export function chooseParallel({ config = {}, values = {}, hardware = null, requ
   const auto = BATCH_MTP_POLICY === 'auto' && oneCard && cards[0] >= BATCH_MTP_MIN_VRAM_GB && roomLeft >= BATCH_MTP_MARGIN_GB;
   const batchMtp = slots > 1 && facts.mtp && !facts.batchMtp && wish !== false && (wish === true ? oneCard : auto);
   return { slots, batchMtp, explicit: false, requested, note, slotGb: slot };
+}
+
+function projectFacts(config = {}) {
+  const args = Array.isArray(config.args) ? config.args.map(String) : [];
+  for (let i = 0; i < args.length; i++) if (!(i in args)) return null;
+  const rawContext = argValue(args, '--max-context') ?? argValue(args, '--context') ?? config.max_context ?? config.context;
+  const context = Number(rawContext) || null;
+  if (context !== null && !Number.isFinite(context)) return null;
+  const rawGpus = Array.isArray(config.gpu) ? config.gpu : config.gpu === undefined || config.gpu === null ? [0] : [config.gpu];
+  for (const gpu of rawGpus) if (!Number.isSafeInteger(gpu) || Object.is(gpu, -0)) return null;
+  const rawKv = argValue(args, '--kv') ?? argValue(args, '--kv-type') ?? '';
+  return {
+    args,
+    context,
+    kv_arg: String(rawKv),
+    model_name: `${config.model_name ?? ''}`,
+    gpus: rawGpus,
+    mtp_not_false: config.mtp !== false,
+  };
+}
+
+/** Graphics memory (GB) one slot's session takes at `context` tokens. */
+export function slotGb(input) {
+  if (!bloodEnabled('parallel')) return slotGbJs(input);
+  const { context, kv = 'int8', family = 'flash' } = input;
+  const ctx = Number(context) > 0 ? Number(context) : 32768;
+  if (!Number.isFinite(ctx)) return slotGbJs(input);
+  const projected = { context: ctx, family: family === 'q36' ? 'q36' : 'flash', kv: kv === 'q4_0' ? 'q4_0' : 'int8' };
+  return withBlood('parallel', 'parallel.slot-gb', projected, () => slotGbJs(input));
+}
+
+/** What the saved settings say about the engine, read from the config (never from the screen). */
+export function engineFacts(config = {}) {
+  if (!bloodEnabled('parallel')) return engineFactsJs(config);
+  const projected = projectFacts(config);
+  if (projected === null) return engineFactsJs(config);
+  const result = withBlood('parallel', 'parallel.engine-facts', projected, () => ({ [JS_FALLBACK]: engineFactsJs(config) }));
+  if (result && result[JS_FALLBACK] !== undefined) return result[JS_FALLBACK];
+  return {
+    args: result.args,
+    context: result.context,
+    kv: result.kv,
+    family: result.family,
+    gpus: result.gpus,
+    mtp: result.mtp,
+    batchMtp: result.batch_mtp,
+    explicitBatch: result.explicit_batch,
+  };
+}
+
+function projectChooseInput({ config = {}, values = {}, hardware = null, requested = DEFAULT_SLOTS, drafter = null }) {
+  const facts = projectFacts(config);
+  if (facts === null) return null;
+  if (typeof requested !== 'number' || !Number.isSafeInteger(requested) || requested < 0 || Object.is(requested, -0)) return null;
+  const chosen = values.parallel !== undefined && values.parallel !== null ? Number(values.parallel)
+    : config.parallel !== undefined && config.parallel !== null ? Number(config.parallel) : null;
+  const chosenPresent = chosen !== null;
+  const chosenFinite = chosenPresent && Number.isFinite(chosen);
+  const wish = values.batchMtp ?? config.batchMtp;
+  const resolvedDrafter = drafter ?? ((values.drafting ?? config.drafting) === 'dflash2' ? 'dflash2' : null);
+  const rawGpus = hardware?.gpus ?? [];
+  if (!Array.isArray(rawGpus)) return null;
+  const hardwareGpus = [];
+  for (let i = 0; i < rawGpus.length; i++) {
+    if (!(i in rawGpus)) return null;
+    const gpu = rawGpus[i];
+    if (gpu === null || gpu === undefined) return null;
+    if (typeof gpu !== 'object' && typeof gpu !== 'function') continue;
+    const index = gpu.index;
+    if (!facts.gpus.includes(index)) continue;
+    const vram = Number(gpu.vram_gb);
+    const valid = Number.isFinite(vram) && vram > 0;
+    hardwareGpus.push({ index: Object.is(index, -0) ? 0 : index, vram_valid: valid, vram_gb: valid ? vram : 0 });
+  }
+  return {
+    facts,
+    chosen_present: chosenPresent,
+    chosen_finite: chosenFinite,
+    chosen_value: chosenFinite ? chosen : 0,
+    requested,
+    drafter_dflash2: resolvedDrafter === 'dflash2',
+    wish_true: wish === true,
+    wish_false: wish === false,
+    hardware_gpus: hardwareGpus,
+  };
+}
+
+/**
+ * @param {object} input
+ * @param {object} input.config            the model's saved settings (args, gpu, parallel, ...)
+ * @param {object} [input.values]          what the person set for this load (Expert mode's "Concurrent requests")
+ * @param {object} [input.hardware]        the host's hardware read (`gpus[{index, vram_gb}]`)
+ * @param {number} [input.requested]       the default to aim for
+ * @param {string} [input.drafter]         the drafter this load runs (resolveDrafter): with dflash2 the app fills in one request at a time unless the person chose a number
+ * @returns {{slots:number, batchMtp:boolean, explicit:boolean, requested:number, note:string|null, slotGb:number}}
+ */
+export function chooseParallel(input) {
+  if (!bloodEnabled('parallel')) return chooseParallelJs(input);
+  const { config = {}, values = {}, hardware = null, requested = DEFAULT_SLOTS, drafter = null } = input;
+  const projected = projectChooseInput({ config, values, hardware, requested, drafter });
+  if (projected === null) return chooseParallelJs(input);
+  const result = withBlood('parallel', 'parallel.choose', projected, () => ({ [JS_FALLBACK]: chooseParallelJs(input) }));
+  if (result && result[JS_FALLBACK] !== undefined) return result[JS_FALLBACK];
+  return {
+    slots: result.slots,
+    batchMtp: result.batch_mtp,
+    explicit: result.explicit,
+    requested: result.requested,
+    note: result.note,
+    slotGb: result.slot_gb,
+  };
 }
 
 /**

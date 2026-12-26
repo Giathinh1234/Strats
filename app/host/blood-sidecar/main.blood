@@ -74,6 +74,32 @@ struct OptionalStringResponse {
     result: Option<str>
 }
 
+
+@derive(std.Json)
+struct SlotGbInput {
+    context: f64
+    family: str
+    kv: str
+}
+
+@derive(std.Json, Copy)
+struct SlotGbResponse {
+    ok: bool
+    result: f64
+}
+
+@derive(std.Json)
+struct EngineFactsResponse {
+    ok: bool
+    result: EngineFactsOutput
+}
+
+@derive(std.Json)
+struct ChooseResponse {
+    ok: bool
+    result: ChooseOutput
+}
+
 fn write_body(raw: str) -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out("${raw}\n")?
@@ -144,6 +170,40 @@ fn engine_refusal_command(raw: str) -> u8 needs { std.sys.Stdio } {
     write_body(body)
 }
 
+
+fn parallel_slot_gb_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: SlotGbInput = try {
+        std.json.decode<SlotGbInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for parallel.slot-gb") },
+    }
+    let result = slot_gb(input.context, input.family, input.kv)
+    let body = std.json.encode(SlotGbResponse { ok: true, result })
+    write_body(body)
+}
+
+fn parallel_engine_facts_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: EngineFactsInput = try {
+        std.json.decode<EngineFactsInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for parallel.engine-facts") },
+    }
+    let result = engine_facts(input)
+    let body = std.json.encode(EngineFactsResponse { ok: true, result })
+    write_body(body)
+}
+
+fn parallel_choose_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: ChooseInput = try {
+        std.json.decode<ChooseInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for parallel.choose") },
+    }
+    let result = choose_parallel(input)
+    let body = std.json.encode(ChooseResponse { ok: true, result })
+    write_body(body)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 0 {
@@ -170,6 +230,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     }
     if command == "engine-version.refusal" {
         return engine_refusal_command(raw)
+    }
+    if command == "parallel.slot-gb" {
+        return parallel_slot_gb_command(raw)
+    }
+    if command == "parallel.engine-facts" {
+        return parallel_engine_facts_command(raw)
+    }
+    if command == "parallel.choose" {
+        return parallel_choose_command(raw)
     }
     write_error("unknown command")
 }

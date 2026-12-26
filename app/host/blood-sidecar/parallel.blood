@@ -1,0 +1,240 @@
+namespace strats_blood_sidecar
+
+@derive(std.Json)
+struct EngineFactsInput {
+    args: Vec<str>
+    context: Option<f64>
+    kv_arg: str
+    model_name: str
+    gpus: Vec<i64>
+    mtp_not_false: bool
+}
+
+@derive(std.Json)
+struct EngineFactsOutput {
+    args: Vec<str>
+    context: Option<f64>
+    kv: str
+    family: str
+    gpus: Vec<i64>
+    mtp: bool
+    batch_mtp: bool
+    explicit_batch: bool
+}
+
+@derive(std.Json, Copy)
+struct HardwareGpuInput {
+    index: i64
+    vram_valid: bool
+    vram_gb: f64
+}
+
+@derive(std.Json)
+struct ChooseInput {
+    facts: EngineFactsInput
+    chosen_present: bool
+    chosen_finite: bool
+    chosen_value: f64
+    requested: u64
+    drafter_dflash2: bool
+    wish_true: bool
+    wish_false: bool
+    hardware_gpus: Vec<HardwareGpuInput>
+}
+
+@derive(std.Json)
+struct ChooseOutput {
+    slots: u64
+    batch_mtp: bool
+    explicit: bool
+    requested: u64
+    note: Option<str>
+    slot_gb: f64
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == flag {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn join_args(args: Vec<str>, sep: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < args.len() {
+        if i > 0 {
+            bytes.push_str(sep)
+        }
+        bytes.push_str(args[i])
+        i += 1
+    }
+    bytes.to_str() ?? ""
+}
+
+priv fn contains_ci(haystack: str, needle: str) -> bool {
+    let i: u64 = 0
+    while i + needle.len() <= haystack.len() {
+        let j: u64 = 0
+        let ok = true
+        while j < needle.len() {
+            let raw = haystack.byte(i + j)
+            let lower = if raw >= 65 && raw <= 90 { raw + 32 } else { raw }
+            if lower != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn gpu_selected(gpus: Vec<i64>, index: i64) -> bool {
+    let i: u64 = 0
+    while i < gpus.len() {
+        if gpus[i] == index {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn engine_facts(input: EngineFactsInput) -> EngineFactsOutput {
+    let combined = "${input.model_name} ${join_args(input.args, " ")}"
+    let kv = if contains_ci(input.kv_arg, "q4") { "q4_0" } else { "int8" }
+    let family = if contains_ci(combined, "qwen3.6") || contains_ci(combined, "qwen36") || contains_ci(combined, "35b-a3b") {
+        "q36"
+    } else {
+        "flash"
+    }
+    let mtp = has_flag(input.args, "--mtp") && input.mtp_not_false
+    let batch_mtp = has_flag(input.args, "--batch-mtp")
+    let explicit_batch = has_flag(input.args, "--batch") || has_flag(input.args, "--slots")
+    EngineFactsOutput {
+        args: input.args.clone(),
+        context: input.context,
+        kv,
+        family,
+        gpus: input.gpus.clone(),
+        mtp,
+        batch_mtp,
+        explicit_batch,
+    }
+}
+
+priv fn slot_gb(context: f64, family: str, kv: str) -> f64 {
+    if family == "q36" {
+        return (context * 45000.0) / 1000000000.0 + 0.07
+    }
+    let factor: f64 = if kv == "q4_0" { 1150.0 } else { 2100.0 }
+    (context * 12.0 * factor) / 1000000000.0 + 0.17
+}
+
+priv fn choose_parallel(input: ChooseInput) -> ChooseOutput {
+    let facts = engine_facts(input.facts)
+    let ctx: f64 = if facts.context is .Some(value) {
+        if value > 0.0 { value } else { 32768.0 }
+    } else {
+        32768.0
+    }
+    let slot = slot_gb(ctx, facts.family, facts.kv)
+
+    if facts.explicit_batch || (input.chosen_present && input.chosen_finite) {
+        let slots: u64 = if facts.explicit_batch {
+            0
+        } else {
+            let c = input.chosen_value
+            if c >= 1024.0 {
+                1024
+            } else if c <= 1.0 {
+                1
+            } else {
+                c.to_u64()
+            }
+        }
+        let want_mtp = input.wish_true && !facts.batch_mtp && facts.mtp && facts.gpus.len() == 1 && slots > 1
+        return ChooseOutput {
+            slots,
+            batch_mtp: want_mtp,
+            explicit: true,
+            requested: input.requested,
+            note: .None,
+            slot_gb: slot,
+        }
+    }
+
+    if input.drafter_dflash2 {
+        return ChooseOutput {
+            slots: 1,
+            batch_mtp: false,
+            explicit: false,
+            requested: input.requested,
+            note: .Some("DFlash2 answers one request at a time, so Strata set this model to one request at a time."),
+            slot_gb: slot,
+        }
+    }
+
+    let cards = Vec.new<f64>()
+    let hi: u64 = 0
+    while hi < input.hardware_gpus.len() {
+        let gpu = input.hardware_gpus[hi]
+        if gpu_selected(facts.gpus, gpu.index) && gpu.vram_valid && gpu.vram_gb > 0.0 {
+            cards.push(gpu.vram_gb)
+        }
+        hi += 1
+    }
+    if cards.len() == 0 {
+        return ChooseOutput {
+            slots: 1,
+            batch_mtp: false,
+            explicit: false,
+            requested: input.requested,
+            note: .None,
+            slot_gb: slot,
+        }
+    }
+
+    let total: f64 = 0.0
+    let ci: u64 = 0
+    while ci < cards.len() {
+        total += cards[ci]
+        ci += 1
+    }
+    let one_card = facts.gpus.len() == 1 && cards.len() == 1
+    let mtp_part: f64 = if facts.mtp { 1.08 } else { 0.0 }
+    let solo_raw = total - (6.9 - 1.08 + mtp_part) - 2.0 * (cards.len() - 1).to_f64()
+    let solo_cache: f64 = if solo_raw < 0.0 { 0.0 } else { solo_raw }
+
+    let slots = input.requested
+    while slots > 1 && slots.to_f64() * slot > 0.2 * solo_cache {
+        slots -= 1
+    }
+    let note: Option<str> = if slots >= input.requested {
+        .None
+    } else if slots > 1 {
+        .Some("Your graphics card has room for ${slots} requests at once with this context size, so Strata set that. A smaller context size leaves room for more.")
+    } else {
+        .Some("Strata set this model to one request at a time: your graphics card is best used that way, because more at once would make every answer slower. Helper agents and a second chat take their turn instead. A smaller context size leaves room for more at once.")
+    }
+    let room_left = solo_cache - slots.to_f64() * (slot + 0.25)
+    let auto = one_card && cards[0] >= 24.0 && room_left >= 2.0
+    let batch_mtp = slots > 1 && facts.mtp && !facts.batch_mtp && !input.wish_false && (if input.wish_true { one_card } else { auto })
+    ChooseOutput {
+        slots,
+        batch_mtp,
+        explicit: false,
+        requested: input.requested,
+        note,
+        slot_gb: slot,
+    }
+}
