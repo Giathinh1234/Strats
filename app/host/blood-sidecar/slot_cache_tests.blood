@@ -1,0 +1,26 @@
+namespace strats_blood_sidecar
+
+test "one slot gets a budget by RAM: none under 24 GB, 2 GiB from 24, 4 GiB from 48" {
+    assert slot_cache_mib(false, true, 16.0, false, false, 0.0) == 0
+    assert slot_cache_mib(false, true, 23.9, false, false, 0.0) == 0
+    assert slot_cache_mib(false, true, 24.0, false, false, 0.0) == 2048
+    assert slot_cache_mib(false, true, 32.0, false, false, 0.0) == 2048
+    assert slot_cache_mib(false, true, 48.0, false, false, 0.0) == 4096
+    assert slot_cache_mib(false, true, 128.0, false, false, 0.0) == 4096
+}
+
+test "two or more slots, or an unknown or zero RAM, get none" {
+    assert slot_cache_mib(true, true, 64.0, false, false, 0.0) == 0
+    assert slot_cache_mib(true, true, 64.0, false, false, 0.0) == 0
+    assert slot_cache_mib(false, false, 0.0, false, false, 0.0) == 0
+    assert slot_cache_mib(false, true, 0.0, false, false, 0.0) == 0
+    assert slot_cache_mib(false, true, -1.0, false, false, 0.0) == 0
+}
+
+test "a value the person set is kept exactly, 0 included" {
+    assert slot_cache_mib(false, true, 64.0, true, true, 0.0) == 0
+    assert slot_cache_mib(false, true, 16.0, true, true, 1024.0) == 1024
+    assert slot_cache_mib(true, true, 64.0, true, true, 512.0) == 512
+    assert slot_cache_mib(false, true, 64.0, true, false, 0.0) == 0
+    assert slot_cache_mib(false, true, 64.0, true, false, 0.0) == 0
+}

@@ -10,8 +10,9 @@
  * budget is small and tiered by the PC's RAM. A person's own value (including 0) is kept exactly.
  */
 
-/** The budget in MiB for a model loaded with `parallel` slots on a PC with `ramGb` of RAM; `configured` is the run config's own `slot_cache_mib`. */
-export function slotCacheMib({ parallel = 1, ramGb = 0, configured } = {}) {
+import { withBlood } from './blood-sidecar.mjs';
+
+function slotCacheMibJs({ parallel = 1, ramGb = 0, configured } = {}) {
   if (configured !== undefined && configured !== null) {
     const n = Number(configured);
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
@@ -22,4 +23,23 @@ export function slotCacheMib({ parallel = 1, ramGb = 0, configured } = {}) {
   if (ram >= 48) return 4096;
   if (ram >= 24) return 2048;
   return 0;                                      // under 24 GB the experts need the RAM
+}
+
+/** The budget in MiB for a model loaded with `parallel` slots on a PC with `ramGb` of RAM; `configured` is the run config's own `slot_cache_mib`. */
+export function slotCacheMib(input = {}) {
+  const { parallel = 1, ramGb = 0, configured } = input;
+  const parallelNum = Number(parallel);
+  const ramNum = Number(ramGb);
+  const hasConfigured = configured !== undefined && configured !== null;
+  const configuredNum = hasConfigured ? Number(configured) : 0;
+  const configuredValid = Number.isFinite(configuredNum) && configuredNum >= 0;
+  const projected = {
+    multi_slot: parallelNum > 1,
+    ram_valid: Number.isFinite(ramNum),
+    ram_gb: Number.isFinite(ramNum) ? ramNum : 0,
+    has_configured: hasConfigured,
+    configured_valid: configuredValid,
+    configured: configuredValid ? configuredNum : 0,
+  };
+  return withBlood('slot-cache', 'slot-cache.mib', projected, () => slotCacheMibJs(input));
 }

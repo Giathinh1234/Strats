@@ -1,0 +1,23 @@
+namespace strats_blood_sidecar
+
+priv fn slot_cache_mib(multi_slot: bool, ram_valid: bool, ram_gb: f64, has_configured: bool, configured_valid: bool, configured: f64) -> u64 {
+    if has_configured {
+        if configured_valid {
+            return configured.to_u64()
+        }
+        return 0
+    }
+    if multi_slot {
+        return 0
+    }
+    if !ram_valid || ram_gb <= 0.0 {
+        return 0
+    }
+    if ram_gb >= 48.0 {
+        return 4096
+    }
+    if ram_gb >= 24.0 {
+        return 2048
+    }
+    0
+}

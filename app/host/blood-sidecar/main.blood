@@ -1,0 +1,67 @@
+namespace strats_blood_sidecar
+
+@derive(std.Json)
+struct ErrorResponse {
+    ok: bool
+    error: str
+}
+
+@derive(std.Json, Copy)
+struct SlotCacheInput {
+    multi_slot: bool
+    ram_valid: bool
+    ram_gb: f64
+    has_configured: bool
+    configured_valid: bool
+    configured: f64
+}
+
+@derive(std.Json, Copy)
+struct SlotCacheResponse {
+    ok: bool
+    result: u64
+}
+
+fn write_error(message: str) -> u8 needs { std.sys.Stdio } {
+    let body = std.json.encode(ErrorResponse { ok: false, error: message.clone() })
+    try {
+        std.sys.Stdio.write_out("${body}\n")?
+        2
+    } catch {
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+fn slot_cache_mib_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: SlotCacheInput = try {
+        std.json.decode<SlotCacheInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for slot-cache.mib") },
+    }
+    let result = slot_cache_mib(input.multi_slot, input.ram_valid, input.ram_gb, input.has_configured, input.configured_valid, input.configured)
+    let body = std.json.encode(SlotCacheResponse { ok: true, result })
+    try {
+        std.sys.Stdio.write_out("${body}\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        return write_error("usage: strats-blood-sidecar <command>")
+    }
+    let command = args[0]
+    let raw = try {
+        std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    } catch {
+        std.sys.IoError { .. } => { return write_error("failed to read input") },
+        std.Malformed { .. } => { return write_error("input is not valid UTF-8") },
+    }
+    if command == "slot-cache.mib" {
+        return slot_cache_mib_command(raw)
+    }
+    write_error("unknown command")
+}
