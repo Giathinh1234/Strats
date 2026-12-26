@@ -39,7 +39,11 @@ priv fn parse_engine_version(value: str) -> Option<Vec<u64>> {
     while parts.len() < 4 {
         let number: u64 = 0
         while i < len && is_digit(value.byte(i)) {
-            number = number * 10 + (value.byte(i) - 48).to_u64()
+            let digit = (value.byte(i) - 48).to_u64()
+            if number > 1844674407370955161 || (number == 1844674407370955161 && digit > 5) {
+                return .None
+            }
+            number = number * 10 + digit
             i += 1
         }
         parts.push(number)

@@ -111,6 +111,8 @@ function slotCacheCases() {
     [{ parallel: 1, ramGb: 64, configured: -5 }, 0],
     [{ parallel: 1, ramGb: 64, configured: '600' }, 600],
     [{ parallel: 1, ramGb: 64, configured: Infinity }, 0],
+    [{ parallel: 1, ramGb: 64, configured: 1e20 }, 1e20],
+    [{ parallel: 1, ramGb: 64, configured: -0 }, -0],
     [{}, 0],
   ];
 }
@@ -137,6 +139,36 @@ test('missing binary falls back to JavaScript unless strict', () => {
   });
 });
 
+test('default path checks Blood before projecting or coercing inputs', () => {
+  const env = envFor(undefined, { STRATA_BLOOD_BIN: '/definitely/missing/blood-sidecar' });
+  withEnv(env, () => {
+    resetBloodSidecarForTests();
+    assert.equal(slotCacheMib({ parallel: Symbol('parallel'), configured: 512 }), 512);
+    const bomb = { toString() { throw new Error('stringified'); } };
+    assert.equal(engineTooOld(bomb, '', null), false);
+    assert.equal(engineTooOld(bomb, '0.2', 'local'), false);
+  });
+});
+
+test('missing binary non-strict falls back to JavaScript for every module', () => {
+  const env = envFor('all', { STRATA_BLOOD_BIN: '/definitely/missing/blood-sidecar' });
+  withEnv(env, () => {
+    resetBloodSidecarForTests();
+    assert.deepEqual(parseEngineVersion('v0.1.45'), [0, 1, 45]);
+    assert.equal(engineTooOld('0.1.44', '0.1.45'), true);
+    const marked = markEngine(engineCatalog(), { version: '0.1.45' });
+    assert.equal(marked.families[0].sizes[0].needsNewerEngine, true);
+    assert.match(engineRefusal(marked, 'gyro-s', { version: '0.1.45' }), /needs engine 0\.1\.45\.1/);
+    assert.equal(slotGb({ context: 32768 }), 0.9957536);
+    assert.equal(engineFacts({}).context, null);
+    assert.equal(chooseParallel({ config: {} }).slots, 1);
+    assert.equal(supportsMacMemory({ platform: 'darwin', arch: 'arm64', ramGb: 32 }), true);
+    assert.deepEqual(formatPlanEnv({ keep_free_gb: 5, arena_gb: null }), { STRATA_METAL_KEEP_FREE_GB: '5.0' });
+    const applied = applyMacMemory({}, { mode: 'max', target_resident_gb: 12, keep_free_gb: 5, arena_gb: null, system_floor_gb: 5 }, { at: 'now' });
+    assert.equal(applied.ui_mac_memory.at, 'now');
+  });
+});
+
 test('sidecar protocol errors exit 2 with JSON and no success output', (t) => {
   const binary = sidecarBinary();
   if (!binary) return t.skip('Blood compiler/binary unavailable');
@@ -159,6 +191,14 @@ test('sidecar protocol errors exit 2 with JSON and no success output', (t) => {
   });
   assert.equal(good.status, 0);
   assert.deepEqual(JSON.parse(good.stdout), { ok: true, result: 2048 });
+  const overflow = spawnSync(binary, ['engine-version.parse'], {
+    input: JSON.stringify({ value: '18446744073709551616' }),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(overflow.status, 0, 'overflowing version component must not panic');
+  assert.equal(overflow.stderr, '');
+  assert.deepEqual(JSON.parse(overflow.stdout), { ok: true, result: null });
 });
 
 
@@ -246,6 +286,43 @@ test('opt-in engine-version matches JavaScript across version and catalog fixtur
   const bloodUnicode = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => engineRefusal(markEngine(unicodeCatalog, { version: '1.0' }), 'café', { version: '1.0' }));
   assert.equal(bloodUnicode, jsUnicode);
   assert.match(bloodUnicode, /Café 模型/);
+});
+
+test('opt-in engine-version handles overflowing version numbers without panicking', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  const huge = ['18446744073709551615', '18446744073709551616', '99999999999999999999999999999.1', '1.18446744073709551616'];
+  for (const value of huge) {
+    const js = withEnv(envFor(undefined), () => parseEngineVersion(value));
+    const blood = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => parseEngineVersion(value));
+    assert.deepEqual(blood, js, `parse huge ${value}`);
+  }
+  const hugeCatalog = { families: [{ sizes: [{ id: 'huge', model: 'Huge', engine_min: '99999999999999999999999999999.1', engine_has_program: true }] }] };
+  const engine = { version: '1.0', source: 'feed' };
+  const jsMark = withEnv(envFor(undefined), () => markEngine(hugeCatalog, engine));
+  const bloodMark = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => markEngine(hugeCatalog, engine));
+  assert.deepEqual(bloodMark, jsMark);
+  const jsRefusal = withEnv(envFor(undefined), () => engineRefusal(jsMark, 'huge', engine));
+  const bloodRefusal = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => engineRefusal(bloodMark, 'huge', engine));
+  assert.equal(bloodRefusal, jsRefusal);
+});
+
+test('opt-in engine-version refusal does not coerce non-string catalog ids', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  const weird = { families: [{ sizes: [
+    { id: 1, model: 'One', engine_min: '9.0', engine_has_program: true },
+    { id: null, model: 'Empty', engine_min: '9.0', engine_has_program: true },
+  ] }] };
+  const engine = { version: '1.0', source: 'feed' };
+  for (const [catalog, id] of [[weird, '1'], [weird, '']]) {
+    const jsMark = withEnv(envFor(undefined), () => markEngine(catalog, engine));
+    const bloodMark = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => markEngine(catalog, engine));
+    const js = withEnv(envFor(undefined), () => engineRefusal(jsMark, id, engine));
+    const blood = withEnv(envFor('engine-version', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => engineRefusal(bloodMark, id, engine));
+    assert.equal(blood, js, `non-string id ${id}`);
+    assert.equal(js, null);
+  }
 });
 
 
@@ -431,8 +508,8 @@ test('opt-in parallel choose matches JavaScript across fixtures, notes and key o
     const appliedJs = applyParallel(input.config, js);
     const appliedBlood = applyParallel(input.config, blood);
     assert.deepEqual(appliedBlood, appliedJs, `apply ${JSON.stringify(input)}`);
-    const withoutJs = withoutParallel(input.config);
-    const withoutBlood = withoutParallel(input.config);
+    const withoutJs = withEnv(envFor(undefined), () => withoutParallel(input.config));
+    const withoutBlood = withEnv(envFor('parallel', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => withoutParallel(input.config));
     assert.deepEqual(withoutBlood, withoutJs, `without ${JSON.stringify(input)}`);
   }
   assert.equal(typeof FALLBACK_NOTE, 'string');

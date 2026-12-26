@@ -55,20 +55,17 @@ From the repository root:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-cd app/host/blood-sidecar
-blood test
-blood check
-blood lint
-blood build -o /private/var/folders/d8/cghgw6kd36x8pcjp8snzkyd80000gn/T/opencode/strats-blood-sidecar
-cd /Users/giathinh/strata
-node app/host/blood-sidecar/compare.mjs /private/var/folders/d8/cghgw6kd36x8pcjp8snzkyd80000gn/T/opencode/strats-blood-sidecar --latency
+SIDECAR="${TMPDIR:-/tmp}/strats-blood-sidecar"
+(cd app/host/blood-sidecar && blood test && blood check && blood lint && blood build -o "$SIDECAR")
+node app/host/blood-sidecar/compare.mjs "$SIDECAR" --latency
 ```
 
 `compare.mjs <binary> [--latency]` runs the four modules with default JavaScript
 versus `STRATA_BLOOD_MODULES=all`, `STRATA_BLOOD_BIN=<binary>`,
 `STRATA_BLOOD_STRICT=1`, comparing values, error results and JSON key order. It
-exits 1 on the first mismatch and prints a pass count otherwise. `--latency`
-adds median/p95 timings over 25 measured calls per representative fixture.
+reports every mismatch and exits 1 if any fixture fails; otherwise it prints a
+pass count. `--latency` adds median/p95 timings over 25 measured calls per
+representative fixture.
 
 ## Results measured on this machine (macOS arm64, 2026-12-26)
 
@@ -82,20 +79,20 @@ adds median/p95 timings over 25 measured calls per representative fixture.
 
   | Case | JS median | JS p95 | Blood median | Blood p95 |
   | --- | ---: | ---: | ---: | ---: |
-  | slotCacheMib 48 GB | 0.0014 | 0.0023 | 1.1271 | 1.2160 |
-  | parseEngineVersion | 0.0016 | 0.0019 | 1.1635 | 1.2415 |
-  | slotGb 32k q36 | 0.0011 | 0.0020 | 1.0723 | 1.1057 |
-  | chooseParallel 24 GB | 0.0022 | 0.0032 | 1.0991 | 1.2210 |
-  | supportsMacMemory | 0.0015 | 0.0021 | 1.0832 | 1.1533 |
-  | formatPlanEnv | 0.0013 | 0.0024 | 1.0593 | 1.1235 |
-  | applyMacMemory | 0.0015 | 0.0024 | 1.0599 | 1.1643 |
+  | slotCacheMib 48 GB | 0.0013 | 0.0021 | 1.0927 | 1.1428 |
+  | parseEngineVersion | 0.0016 | 0.0018 | 1.0693 | 1.1465 |
+  | slotGb 32k q36 | 0.0015 | 0.0020 | 1.0692 | 1.0929 |
+  | chooseParallel 24 GB | 0.0021 | 0.0032 | 1.0795 | 1.1387 |
+  | supportsMacMemory | 0.0014 | 0.0019 | 1.0650 | 1.1139 |
+  | formatPlanEnv | 0.0015 | 0.0024 | 1.0618 | 1.1152 |
+  | applyMacMemory | 0.0014 | 0.0020 | 1.0615 | 1.1474 |
 
 - Targeted Node tests (`tests/blood-sidecar.test.mjs`,
   `tests/slot-cache-policy.test.mjs`, `tests/engine-program.test.mjs`,
-  `tests/parallel-default.test.mjs`, `tests/mac-memory-mode.test.mjs`): 47
+  `tests/parallel-default.test.mjs`, `tests/mac-memory-mode.test.mjs`): 51
   passed / 0 failed.
-- Full host suite (`cd app/host && npm test`): 2809 tests, 2651 passed, 0 failed,
-  158 skipped. Skips are environment-dependent tests, including the real
+- Full host suite (`cd app/host && npm test`): 2813 tests, 2653 passed, 0 failed,
+  160 skipped. Skips are environment-dependent tests, including the real
   Harness tests (`STRATA_HARNESS_DIR` not set).
 
 These are load/refresh-time helpers called at most a few times per host start or

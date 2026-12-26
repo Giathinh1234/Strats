@@ -10,7 +10,7 @@
  * budget is small and tiered by the PC's RAM. A person's own value (including 0) is kept exactly.
  */
 
-import { withBlood } from './blood-sidecar.mjs';
+import { bloodEnabled, withBlood } from './blood-sidecar.mjs';
 
 function slotCacheMibJs({ parallel = 1, ramGb = 0, configured } = {}) {
   if (configured !== undefined && configured !== null) {
@@ -27,12 +27,15 @@ function slotCacheMibJs({ parallel = 1, ramGb = 0, configured } = {}) {
 
 /** The budget in MiB for a model loaded with `parallel` slots on a PC with `ramGb` of RAM; `configured` is the run config's own `slot_cache_mib`. */
 export function slotCacheMib(input = {}) {
+  if (!bloodEnabled('slot-cache')) return slotCacheMibJs(input);
   const { parallel = 1, ramGb = 0, configured } = input;
   const parallelNum = Number(parallel);
   const ramNum = Number(ramGb);
   const hasConfigured = configured !== undefined && configured !== null;
   const configuredNum = hasConfigured ? Number(configured) : 0;
   const configuredValid = Number.isFinite(configuredNum) && configuredNum >= 0;
+  // Outside the sidecar's u64/JSON number range, keep the exact JavaScript result.
+  if (configuredValid && (configuredNum > Number.MAX_SAFE_INTEGER || Object.is(configuredNum, -0))) return slotCacheMibJs(input);
   const projected = {
     multi_slot: parallelNum > 1,
     ram_valid: Number.isFinite(ramNum),

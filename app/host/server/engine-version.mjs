@@ -1,6 +1,8 @@
-import { withBlood } from './blood-sidecar.mjs';
+import { bloodEnabled, withBlood } from './blood-sidecar.mjs';
 
 const FALLBACK = Symbol('blood-fallback');
+const OVERSIZE_VERSION_NUMBER = /\d{20,}/;
+const hasOversizeVersionNumber = value => OVERSIZE_VERSION_NUMBER.test(value);
 
 /**
  * Does the installed engine read a model's files? The catalog (tools/strata_mcp.py, from setup.py's MODELS) names the first engine
@@ -46,17 +48,21 @@ function engineRefusalJs(catalog, modelId, engine) {
 }
 
 export function parseEngineVersion(value) {
+  if (!bloodEnabled('engine-version')) return parseEngineVersionJs(value);
   const raw = String(value ?? '');
+  if (hasOversizeVersionNumber(raw)) return parseEngineVersionJs(raw);
   return withBlood('engine-version', 'engine-version.parse', { value: raw }, () => parseEngineVersionJs(value));
 }
 
 export function engineTooOld(installed, minimum, source = null) {
+  if (!bloodEnabled('engine-version')) return engineTooOldJs(installed, minimum, source);
   const input = {
     installed: String(installed ?? ''),
     minimum: String(minimum ?? ''),
     minimum_truthy: Boolean(minimum),
     source_local: source === 'local',
   };
+  if (hasOversizeVersionNumber(input.installed) || hasOversizeVersionNumber(input.minimum)) return engineTooOldJs(installed, minimum, source);
   return withBlood('engine-version', 'engine-version.too-old', input, () => engineTooOldJs(installed, minimum, source));
 }
 
@@ -87,8 +93,11 @@ function engineInput(catalog, engine) {
 }
 
 export function markEngine(catalog, engine) {
+  if (!bloodEnabled('engine-version')) return markEngineJs(catalog, engine);
   if (!catalog || !Array.isArray(catalog.families)) return markEngineJs(catalog, engine);
-  const evaluated = withBlood('engine-version', 'engine-version.evaluate', engineInput(catalog, engine), () => FALLBACK);
+  const input = engineInput(catalog, engine);
+  if (hasOversizeVersionNumber(input.engine_version) || input.sizes.some(size => hasOversizeVersionNumber(size.engine_min))) return markEngineJs(catalog, engine);
+  const evaluated = withBlood('engine-version', 'engine-version.evaluate', input, () => FALLBACK);
   if (evaluated === FALLBACK) return markEngineJs(catalog, engine);
   let index = 0;
   return {
@@ -104,8 +113,12 @@ export function markEngine(catalog, engine) {
 }
 
 export function engineRefusal(catalog, modelId, engine) {
+  if (!bloodEnabled('engine-version')) return engineRefusalJs(catalog, modelId, engine);
   if (typeof modelId !== 'string' || !catalog || !Array.isArray(catalog.families)) return engineRefusalJs(catalog, modelId, engine);
+  // The sidecar's JSON schema carries string ids; non-string ids must not be coerced into matches.
+  if (catalog.families.some(family => Array.isArray(family?.sizes) && family.sizes.some(size => typeof size?.id !== 'string'))) return engineRefusalJs(catalog, modelId, engine);
   const input = { ...engineInput(catalog, engine), model_id: modelId };
+  if (hasOversizeVersionNumber(input.engine_version) || input.sizes.some(size => hasOversizeVersionNumber(size.engine_min))) return engineRefusalJs(catalog, modelId, engine);
   const refusal = withBlood('engine-version', 'engine-version.refusal', input, () => FALLBACK);
   return refusal === FALLBACK ? engineRefusalJs(catalog, modelId, engine) : refusal;
 }
