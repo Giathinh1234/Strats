@@ -100,6 +100,19 @@ struct ChooseResponse {
     result: ChooseOutput
 }
 
+
+@derive(std.Json)
+struct FormatEnvResponse {
+    ok: bool
+    result: FormatEnvResult
+}
+
+@derive(std.Json)
+struct ApplyPlanResponse {
+    ok: bool
+    result: ApplyPlanResult
+}
+
 fn write_body(raw: str) -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out("${raw}\n")?
@@ -204,6 +217,40 @@ fn parallel_choose_command(raw: str) -> u8 needs { std.sys.Stdio } {
     write_body(body)
 }
 
+
+fn mac_supports_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: SupportsInput = try {
+        std.json.decode<SupportsInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for mac-memory.supports") },
+    }
+    let result = supports_mac_memory(input)
+    let body = std.json.encode(BoolResponse { ok: true, result })
+    write_body(body)
+}
+
+fn mac_format_env_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: FormatEnvInput = try {
+        std.json.decode<FormatEnvInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for mac-memory.format-env") },
+    }
+    let result = format_plan_env(input)
+    let body = std.json.encode(FormatEnvResponse { ok: true, result })
+    write_body(body)
+}
+
+fn mac_apply_plan_command(raw: str) -> u8 needs { std.sys.Stdio } {
+    let input: ApplyPlanInput = try {
+        std.json.decode<ApplyPlanInput>(raw)?
+    } catch {
+        std.json.Bad { .. } => { return write_error("invalid input for mac-memory.apply-plan") },
+    }
+    let result = apply_mac_memory(input)
+    let body = std.json.encode(ApplyPlanResponse { ok: true, result })
+    write_body(body)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 0 {
@@ -239,6 +286,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     }
     if command == "parallel.choose" {
         return parallel_choose_command(raw)
+    }
+    if command == "mac-memory.supports" {
+        return mac_supports_command(raw)
+    }
+    if command == "mac-memory.format-env" {
+        return mac_format_env_command(raw)
+    }
+    if command == "mac-memory.apply-plan" {
+        return mac_apply_plan_command(raw)
     }
     write_error("unknown command")
 }

@@ -10,6 +10,7 @@ import { bloodEnabled, resetBloodSidecarForTests } from '../server/blood-sidecar
 import { slotCacheMib } from '../server/slot-cache-policy.mjs';
 import { parseEngineVersion, engineTooOld, lacksProgram, markEngine, engineRefusal } from '../server/engine-version.mjs';
 import { slotGb, engineFacts, chooseParallel, applyParallel, withoutParallel, FALLBACK_NOTE } from '../server/native-parallel.mjs';
+import { supportsMacMemory, formatPlanEnv, applyMacMemory } from '../server/mac-memory.mjs';
 
 const sidecarRoot = fileURLToPath(new URL('../blood-sidecar/', import.meta.url));
 let built = null;
@@ -470,4 +471,159 @@ test('opt-in parallel falls back to JavaScript for non-JSON edge coercion', (t) 
     assert.equal(Boolean(bloodError), Boolean(jsError), `choose error ${JSON.stringify(input.hardware)} requested=${String(input.requested)}`);
     if (!jsError) assert.deepEqual(blood, js, `choose edge ${JSON.stringify(input.hardware)} requested=${String(input.requested)}`);
   }
+});
+
+
+test('disabled mac-memory is JavaScript and ignores an invalid binary path', () => {
+  const env = envFor(undefined, { STRATA_BLOOD_BIN: '/definitely/missing/blood-sidecar' });
+  withEnv(env, () => {
+    assert.equal(supportsMacMemory({ platform: 'darwin', arch: 'arm64', ramGb: 16 }), true);
+    assert.equal(supportsMacMemory({ platform: 'darwin', arch: 'arm64', ramGb: 15 }), false);
+    assert.deepEqual(formatPlanEnv({ keep_free_gb: 5, arena_gb: 8 }), { STRATA_METAL_KEEP_FREE_GB: '5.0', STRATA_METAL_ARENA_GB: '8.0' });
+    const out = applyMacMemory({ args: ['--native', 'm.gguf'], env: {} }, { mode: 'max', target_resident_gb: 12, keep_free_gb: 5, arena_gb: null, system_floor_gb: 5 }, { at: 'now' });
+    assert.equal(out.env.STRATA_METAL_KEEP_FREE_GB, '5.0');
+    assert.equal(out.ui_mac_memory.at, 'now');
+  });
+});
+
+test('enabled mac-memory strict failures throw for every command', () => {
+  const env = envFor('mac-memory', { STRATA_BLOOD_BIN: '/definitely/missing/blood-sidecar', STRATA_BLOOD_STRICT: '1' });
+  withEnv(env, () => {
+    resetBloodSidecarForTests();
+    assert.throws(() => supportsMacMemory({ platform: 'darwin', arch: 'arm64', ramGb: 16 }), /Blood sidecar mac-memory\.supports failed/);
+    assert.throws(() => formatPlanEnv({ keep_free_gb: 5, arena_gb: null }), /Blood sidecar mac-memory\.format-env failed/);
+    assert.throws(() => applyMacMemory({}, { mode: 'max', target_resident_gb: 12, keep_free_gb: 5, arena_gb: null, system_floor_gb: 5 }, { at: 'now' }), /Blood sidecar mac-memory\.apply-plan failed/);
+  });
+});
+
+function supportsCases() {
+  return [
+    { platform: 'darwin', arch: 'arm64', ramGb: 16 },
+    { platform: 'darwin', arch: 'arm64', ramGb: 15.9 },
+    { platform: 'darwin', arch: 'arm64', ramGb: 32 },
+    { platform: 'darwin', arch: 'arm64', ramGb: 15 },
+    { platform: 'darwin', arch: 'arm64', ramGb: 0 },
+    { platform: 'darwin', arch: 'arm64', ramGb: -5 },
+    { platform: 'darwin', arch: 'x64', ramGb: 32 },
+    { platform: 'linux', arch: 'arm64', ramGb: 32 },
+    { platform: 'darwin', arch: 'arm64', ramGb: '16' },
+    { platform: 'darwin', arch: 'arm64', ramGb: Infinity },
+    { platform: 'darwin', arch: 'arm64', ramGb: NaN },
+    { platform: 'darwin', arch: 'arm64', ramGb: true },
+    { platform: 'darwin', arch: 'arm64' },
+    {},
+  ];
+}
+
+test('opt-in mac-memory supports matches JavaScript across fixtures', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  for (const input of supportsCases()) {
+    const js = withEnv(envFor(undefined), () => supportsMacMemory(input));
+    const blood = withEnv(envFor('mac-memory', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => supportsMacMemory(input));
+    assert.equal(blood, js, `supports ${JSON.stringify(input)}`);
+  }
+  for (const fn of [() => supportsMacMemory(), () => supportsMacMemory(null)]) {
+    let jsError = null; let bloodError = null;
+    try { withEnv(envFor(undefined), fn); } catch (error) { jsError = error; }
+    try { withEnv(envFor('mac-memory', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), fn); } catch (error) { bloodError = error; }
+    assert.equal(Boolean(bloodError), Boolean(jsError));
+  }
+});
+
+function formatEnvCases() {
+  const keep = [5, 8, 7, 5.25, 9.95, 0.15, 0.45, 0.85, 0.95, 2.95, 0.04, -0.04, -1.25, 0, 1e-7, 5.05, 5.15, 1.05, 1e15, Infinity, NaN, '5', 'abc'];
+  const arenas = [null, undefined, 0, 8, 5.25, -1.25, '8'];
+  const cases = [];
+  for (const k of keep) for (const a of arenas) cases.push({ keep_free_gb: k, arena_gb: a });
+  return cases;
+}
+
+test('opt-in mac-memory format-env matches JavaScript across values and key order', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  for (const plan of formatEnvCases()) {
+    const js = withEnv(envFor(undefined), () => formatPlanEnv(plan));
+    const blood = withEnv(envFor('mac-memory', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => formatPlanEnv(plan));
+    assert.deepEqual(blood, js, `formatEnv ${JSON.stringify(plan)}`);
+    assert.equal(JSON.stringify(blood), JSON.stringify(js), `formatEnv order ${JSON.stringify(plan)}`);
+  }
+});
+
+function applyCases() {
+  const basePlan = { mode: 'max', target_resident_gb: 12, keep_free_gb: 5, arena_gb: null, system_floor_gb: 5 };
+  const cfgs = [
+    {},
+    { args: ['--native', 'model.gguf'], env: { KEEP: '1' }, port: 18500 },
+    { args: ['--native', 'model.gguf'], env: { KEEP: '1', STRATA_METAL_ARENA_GB: '99' }, port: 18500, extra: { nested: true } },
+    { args: ['--max-context', '131072', '--vision', 'on'], env: null },
+    { args: ['--ctx-size', '8192'], env: {} },
+    { args: ['-c', '8192'], env: {} },
+    { args: ['--vision', 'off'], env: {} },
+  ];
+  const plans = [
+    basePlan,
+    { ...basePlan, arena_gb: 8 },
+    { ...basePlan, arena_gb: undefined },
+    { ...basePlan, mode: 'safe', target_resident_gb: 10, keep_free_gb: 7.25, system_floor_gb: 6.5, arena_gb: 8.5 },
+    { ...basePlan, context_tokens: 32768, vision: false },
+    { ...basePlan, context_tokens: 32768, vision: true },
+    { ...basePlan, context_tokens: 32768, vision: undefined },
+    { ...basePlan, context_tokens: 0, vision: false },
+    { ...basePlan, context_tokens: '', vision: false },
+    { ...basePlan, context_tokens: '32768', vision: false },
+    { ...basePlan, context_tokens: 32768.5, vision: false },
+    { ...basePlan, context_tokens: -1, vision: false },
+    { ...basePlan, context_tokens: true, vision: false },
+    { ...basePlan, arena_gb: Infinity },
+    { ...basePlan, keep_free_gb: '5' },
+    { ...basePlan, mode: undefined },
+    { ...basePlan, extraPlanKey: 'ignored' },
+  ];
+  const cases = [];
+  for (const cfg of cfgs) for (const plan of plans) cases.push([cfg, plan]);
+  return cases;
+}
+
+function cloneFixtures(cfg, plan) {
+  return [structuredClone(cfg), structuredClone(plan)];
+}
+
+test('opt-in mac-memory apply-plan matches JavaScript, keeps inputs immutable and unknown keys', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  for (const [cfg, plan] of applyCases()) {
+    const [cfgBefore, planBefore] = cloneFixtures(cfg, plan);
+    const js = withEnv(envFor(undefined), () => applyMacMemory(cfg, plan, { at: '2026-11-29T00:00:00.000Z' }));
+    assert.deepEqual(cfg, cfgBefore, `JS cfg mutated ${JSON.stringify(cfg)}`);
+    assert.deepEqual(plan, planBefore, `JS plan mutated ${JSON.stringify(plan)}`);
+    const blood = withEnv(envFor('mac-memory', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => applyMacMemory(cfg, plan, { at: '2026-11-29T00:00:00.000Z' }));
+    assert.deepEqual(cfg, cfgBefore, `Blood cfg mutated ${JSON.stringify(cfg)}`);
+    assert.deepEqual(plan, planBefore, `Blood plan mutated ${JSON.stringify(plan)}`);
+    assert.deepEqual(blood, js, `apply ${JSON.stringify(cfg)} ${JSON.stringify(plan)}`);
+    assert.equal(JSON.stringify(blood), JSON.stringify(js), `apply order ${JSON.stringify(cfg)} ${JSON.stringify(plan)}`);
+  }
+});
+
+test('opt-in mac-memory apply-plan builds a new launch copy and default at in the wrapper', (t) => {
+  const binary = sidecarBinary();
+  if (!binary) return t.skip('Blood compiler/binary unavailable');
+  const cfg = { args: ['--native', 'model.gguf'], env: { KEEP: '1', STRATA_METAL_ARENA_GB: '99' }, port: 18500, custom: { x: 1 } };
+  const plan = { mode: 'max', target_resident_gb: 12, keep_free_gb: 5, arena_gb: null, system_floor_gb: 5, unknown: true };
+  const before = structuredClone(cfg);
+  const js = withEnv(envFor(undefined), () => applyMacMemory(cfg, plan));
+  const blood = withEnv(envFor('mac-memory', { STRATA_BLOOD_BIN: binary, STRATA_BLOOD_STRICT: '1' }), () => applyMacMemory(cfg, plan));
+  assert.deepEqual(cfg, before, 'input config is not mutated');
+  assert.notEqual(blood, cfg);
+  assert.match(blood.ui_mac_memory.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  const { at: bloodAt, ...bloodUiRest } = blood.ui_mac_memory;
+  const { at: jsAt, ...jsUiRest } = js.ui_mac_memory;
+  assert.match(jsAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.deepEqual(bloodUiRest, jsUiRest);
+  assert.deepEqual({ ...blood, ui_mac_memory: null }, { ...js, ui_mac_memory: null });
+  assert.equal(blood.env.STRATA_METAL_ARENA_GB, undefined);
+  assert.equal(blood.env.KEEP, '1');
+  assert.deepEqual(blood.args, ['--native', 'model.gguf']);
+  assert.equal(blood.port, 18500);
+  assert.deepEqual(blood.custom, { x: 1 });
 });

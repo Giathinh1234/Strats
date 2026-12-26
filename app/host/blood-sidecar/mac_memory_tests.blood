@@ -1,0 +1,160 @@
+namespace strats_blood_sidecar
+
+priv fn test_supports(platform: str, arch: str, ram_valid: bool, ram_gb: f64) -> bool {
+    supports_mac_memory(SupportsInput { platform: platform.clone(), arch: arch.clone(), ram_valid, ram_gb })
+}
+
+test "mac memory support boundary and platforms" {
+    assert test_supports("darwin", "arm64", true, 16.0)
+    assert test_supports("darwin", "arm64", true, 32.0)
+    assert !test_supports("darwin", "arm64", true, 15.9)
+    assert !test_supports("darwin", "arm64", false, 32.0)
+    assert !test_supports("darwin", "x64", true, 32.0)
+    assert !test_supports("linux", "arm64", true, 32.0)
+}
+
+test "mac memory format env uses one decimal" {
+    let env = format_plan_env(FormatEnvInput { keep_free_gb: 5.0, arena_valid: false, arena_gb: 0.0 })
+    assert env.keep_free_gb == "5.0"
+    assert env.arena.is_none()
+    let with_arena = format_plan_env(FormatEnvInput { keep_free_gb: 5.25, arena_valid: true, arena_gb: 8.0 })
+    assert with_arena.keep_free_gb == "5.3"
+    if with_arena.arena is .Some(arena) {
+        assert arena == "8.0"
+    } else {
+        assert false
+    }
+    let odd = format_plan_env(FormatEnvInput { keep_free_gb: 9.95, arena_valid: true, arena_gb: 1.05 })
+    assert odd.keep_free_gb == "9.9"
+    if odd.arena is .Some(arena) {
+        assert arena == "1.1"
+    } else {
+        assert false
+    }
+    let neg = format_plan_env(FormatEnvInput { keep_free_gb: -1.25, arena_valid: false, arena_gb: 0.0 })
+    assert neg.keep_free_gb == "-1.3"
+    let tiny_neg = format_plan_env(FormatEnvInput { keep_free_gb: -0.04, arena_valid: false, arena_gb: 0.0 })
+    assert tiny_neg.keep_free_gb == "-0.0"
+    let p15 = format_plan_env(FormatEnvInput { keep_free_gb: 0.15, arena_valid: false, arena_gb: 0.0 })
+    assert p15.keep_free_gb == "0.1"
+    let p45 = format_plan_env(FormatEnvInput { keep_free_gb: 0.45, arena_valid: false, arena_gb: 0.0 })
+    assert p45.keep_free_gb == "0.5"
+    let p295 = format_plan_env(FormatEnvInput { keep_free_gb: 2.95, arena_valid: true, arena_gb: 0.25 })
+    assert p295.keep_free_gb == "3.0"
+    if p295.arena is .Some(arena) {
+        assert arena == "0.3"
+    } else {
+        assert false
+    }
+}
+
+test "mac memory apply plan appends context and vision only when needed" {
+    let args = Vec.new<str>()
+    args.push("--native")
+    args.push("m.gguf")
+    let input = ApplyPlanInput {
+        args,
+        has_args: true,
+        plan: ApplyPlan {
+            mode: "max",
+            target_resident_gb: 12.0,
+            keep_free_gb: 5.0,
+            arena_gb: .None,
+            system_floor_gb: 5.0,
+            context_tokens: .Some(32768),
+            vision_false: true,
+        },
+        at: "now",
+    }
+    let result = apply_mac_memory(input)
+    assert result.keep_free_gb == "5.0"
+    assert result.arena.is_none()
+    assert result.args_append.len() == 4
+    assert result.args_append[0] == "--max-context"
+    assert result.args_append[1] == "32768"
+    assert result.args_append[2] == "--vision"
+    assert result.args_append[3] == "off"
+    assert result.ui.mode == "max"
+    assert result.ui.target_resident_gb == 12.0
+    assert result.ui.control_reserve_mb == 300
+    assert result.ui.keep_free_gb == 5.0
+    assert result.ui.arena_gb.is_none()
+    assert result.ui.system_floor_gb == 5.0
+    assert result.ui.verify_resident
+    assert result.ui.at == "now"
+
+    let guarded_args = Vec.new<str>()
+    guarded_args.push("--max-context")
+    guarded_args.push("131072")
+    guarded_args.push("--vision")
+    guarded_args.push("on")
+    let guarded = ApplyPlanInput {
+        args: guarded_args,
+        has_args: true,
+        plan: ApplyPlan {
+            mode: "safe",
+            target_resident_gb: 10.0,
+            keep_free_gb: 7.0,
+            arena_gb: .Some(8.0),
+            system_floor_gb: 6.0,
+            context_tokens: .Some(32768),
+            vision_false: true,
+        },
+        at: "later",
+    }
+    let second = apply_mac_memory(guarded)
+    assert second.args_append.len() == 0
+    assert second.keep_free_gb == "7.0"
+    if second.arena is .Some(arena) {
+        assert arena == "8.0"
+    } else {
+        assert false
+    }
+    if second.ui.arena_gb is .Some(arena) {
+        assert arena == 8.0
+    } else {
+        assert false
+    }
+    assert second.ui.mode == "safe"
+    assert second.ui.at == "later"
+}
+
+test "mac memory apply plan guards ctx-size, -c and zero context tokens" {
+    let ctx_args = Vec.new<str>()
+    ctx_args.push("--ctx-size")
+    ctx_args.push("8192")
+    let a = ApplyPlanInput {
+        args: ctx_args,
+        has_args: true,
+        plan: ApplyPlan {
+            mode: "max",
+            target_resident_gb: 12.0,
+            keep_free_gb: 5.0,
+            arena_gb: .None,
+            system_floor_gb: 5.0,
+            context_tokens: .Some(32768),
+            vision_false: false,
+        },
+        at: "now",
+    }
+    assert apply_mac_memory(a).args_append.len() == 0
+
+    let c_args = Vec.new<str>()
+    c_args.push("-c")
+    c_args.push("8192")
+    let b = ApplyPlanInput {
+        args: c_args,
+        has_args: true,
+        plan: ApplyPlan {
+            mode: "max",
+            target_resident_gb: 12.0,
+            keep_free_gb: 5.0,
+            arena_gb: .None,
+            system_floor_gb: 5.0,
+            context_tokens: .Some(0),
+            vision_false: false,
+        },
+        at: "now",
+    }
+    assert apply_mac_memory(b).args_append.len() == 0
+}

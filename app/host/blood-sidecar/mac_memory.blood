@@ -1,0 +1,159 @@
+namespace strats_blood_sidecar
+
+@derive(std.Json)
+struct SupportsInput {
+    platform: str
+    arch: str
+    ram_valid: bool
+    ram_gb: f64
+}
+
+@derive(std.Json, Copy)
+struct FormatEnvInput {
+    keep_free_gb: f64
+    arena_valid: bool
+    arena_gb: f64
+}
+
+@derive(std.Json)
+struct FormatEnvResult {
+    keep_free_gb: str
+    arena: Option<str>
+}
+
+@derive(std.Json)
+struct ApplyPlan {
+    mode: str
+    target_resident_gb: f64
+    keep_free_gb: f64
+    arena_gb: Option<f64>
+    system_floor_gb: f64
+    context_tokens: Option<u64>
+    vision_false: bool
+}
+
+@derive(std.Json)
+struct ApplyPlanInput {
+    args: Vec<str>
+    has_args: bool
+    plan: ApplyPlan
+    at: str
+}
+
+@derive(std.Json)
+struct ApplyPlanUi {
+    mode: str
+    target_resident_gb: f64
+    control_reserve_mb: u64
+    keep_free_gb: f64
+    arena_gb: Option<f64>
+    system_floor_gb: f64
+    verify_resident: bool
+    at: str
+}
+
+@derive(std.Json)
+struct ApplyPlanResult {
+    keep_free_gb: str
+    arena: Option<str>
+    args_append: Vec<str>
+    ui: ApplyPlanUi
+}
+
+priv fn supports_mac_memory(input: SupportsInput) -> bool {
+    input.platform == "darwin" && input.arch == "arm64" && input.ram_valid && input.ram_gb >= 16.0
+}
+
+priv fn midpoint_at(index: u64) -> f64 {
+    if index == 0 { return 0.05 }
+    if index == 1 { return 0.15 }
+    if index == 2 { return 0.25 }
+    if index == 3 { return 0.35 }
+    if index == 4 { return 0.45 }
+    if index == 5 { return 0.55 }
+    if index == 6 { return 0.65 }
+    if index == 7 { return 0.75 }
+    if index == 8 { return 0.85 }
+    0.95
+}
+
+priv fn midpoint_tie_up(index: u64) -> bool {
+    index == 0 || index == 2 || (index >= 4 && index <= 7)
+}
+
+priv fn frac_rounds_up(index: u64, frac: f64) -> bool {
+    let mid = midpoint_at(index)
+    if frac > mid {
+        true
+    } else if frac < mid {
+        false
+    } else {
+        midpoint_tie_up(index)
+    }
+}
+
+priv fn format_one_decimal(value: f64) -> str {
+    let neg = value < 0.0
+    let abs_value = if neg { 0.0 - value } else { value }
+    let int_part = abs_value.to_u64()
+    let frac = abs_value - int_part.to_f64()
+    let scaled = frac * 10.0
+    let ten = scaled.to_u64()
+    let frac_tenths: u64 = if ten >= 10 {
+        10
+    } else if frac_rounds_up(ten, frac) {
+        ten + 1
+    } else {
+        ten
+    }
+    let whole_tenths = int_part * 10 + frac_tenths
+    let whole = whole_tenths / 10
+    let frac_digit = whole_tenths % 10
+    if neg {
+        "-${whole}.${frac_digit}"
+    } else {
+        "${whole}.${frac_digit}"
+    }
+}
+
+priv fn format_plan_env(input: FormatEnvInput) -> FormatEnvResult {
+    let keep = format_one_decimal(input.keep_free_gb)
+    let arena: Option<str> = if input.arena_valid {
+        .Some(format_one_decimal(input.arena_gb))
+    } else {
+        .None
+    }
+    FormatEnvResult { keep_free_gb: keep, arena }
+}
+
+priv fn apply_mac_memory(input: ApplyPlanInput) -> ApplyPlanResult {
+    let args_append = Vec.new<str>()
+    let has_max_context = has_flag(input.args, "--max-context") || has_flag(input.args, "--ctx-size") || has_flag(input.args, "-c")
+    if input.plan.context_tokens is .Some(tokens) {
+        if tokens > 0 && !has_max_context {
+            args_append.push("--max-context")
+            args_append.push("${tokens}")
+        }
+    }
+    if input.plan.vision_false && !has_flag(input.args, "--vision") {
+        args_append.push("--vision")
+        args_append.push("off")
+    }
+    let keep = format_one_decimal(input.plan.keep_free_gb)
+    let arena: Option<str> = if input.plan.arena_gb is .Some(arena_gb) {
+        .Some(format_one_decimal(arena_gb))
+    } else {
+        .None
+    }
+    let ui = ApplyPlanUi {
+        mode: input.plan.mode.clone(),
+        target_resident_gb: input.plan.target_resident_gb,
+        control_reserve_mb: 300,
+        keep_free_gb: input.plan.keep_free_gb,
+        arena_gb: input.plan.arena_gb,
+        system_floor_gb: input.plan.system_floor_gb,
+        verify_resident: true,
+        at: input.at.clone(),
+    }
+    ApplyPlanResult { keep_free_gb: keep, arena, args_append, ui }
+}
