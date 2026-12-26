@@ -1,0 +1,28 @@
+namespace strats_blood_pilot
+
+priv fn trimmed_prefix(path: str, end: u64) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(end)
+    let i: u64 = 0
+    while i < end {
+        bytes.push_byte(path.byte(i))
+        i += 1
+    }
+    bytes.to_str() ?? path
+}
+
+pub fn api_path(path: str) -> str {
+    let end = path.len()
+    if end > 1 {
+        while end > 1 && path.byte(end - 1) == 47 {
+            end -= 1
+        }
+    }
+    let cleaned = if end == path.len() { path } else { trimmed_prefix(path, end) }
+    if cleaned == "/v1/v1/messages" {
+        return "/v1/messages"
+    }
+    if cleaned == "/v1/v1/messages/count_tokens" {
+        return "/v1/messages/count_tokens"
+    }
+    path.clone()
+}

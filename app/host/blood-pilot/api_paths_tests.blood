@@ -1,0 +1,19 @@
+namespace strats_blood_pilot
+
+test "maps duplicated Anthropic message aliases" {
+    assert api_path("/v1/v1/messages") == "/v1/messages"
+    assert api_path("/v1/v1/messages/") == "/v1/messages"
+    assert api_path("/v1/v1/messages/count_tokens") == "/v1/messages/count_tokens"
+    assert api_path("/v1/messages") == "/v1/messages"
+}
+
+test "leaves every other path unchanged" {
+    for path in ["/v1/v1/chat/completions", "/v1/v1/models", "/v1/v1/responses", "/v1/v1/v1/messages", "/", "", "/v1/messages/"] {
+        assert api_path(path) == path
+    }
+}
+
+test "normalizes multiple trailing slashes only for aliases" {
+    assert api_path("/v1/v1/messages///") == "/v1/messages"
+    assert api_path("/v1/v1/messages/count_tokens//") == "/v1/messages/count_tokens"
+}

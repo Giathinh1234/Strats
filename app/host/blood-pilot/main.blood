@@ -1,0 +1,17 @@
+namespace strats_blood_pilot
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("usage: strats-blood-api-path <path>")
+        2
+    } else {
+        try {
+            let line = "${api_path(args[0])}\n"
+            std.sys.Stdio.write_out(line)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}
