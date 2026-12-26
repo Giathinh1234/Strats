@@ -1,0 +1,5 @@
+Package {
+    name: "blood_launcher"
+    version: "0.1.0"
+    entry: "blood_launcher.main"
+}

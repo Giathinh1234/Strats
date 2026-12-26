@@ -1,0 +1,369 @@
+// Benchmark workloads for the Blood vs Rust vs C++ vs Swift vs Go comparison.
+// Build: BLOOD_CPU=native blood build --release --opt 3 --lto thin -o bench
+namespace blood_bench
+
+const LCG_A: u64 = 6364136223846793005u64
+const LCG_C: u64 = 1442695040888963407u64
+
+@overflow(wrap)
+fn lcg(s: u64) -> u64 {
+    s * LCG_A + LCG_C
+}
+
+@overflow(wrap)
+fn wrap_add(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+// ---------------- sampler ----------------
+const V: u64 = 151936u64
+const K: u64 = 40u64
+const TOP_P: f32 = 0.95f32
+const MIN_P: f32 = 0.05f32
+const TEMP: f32 = 0.7f32
+
+@derive(Copy)
+struct SampleResult {
+    pick: u64
+    keep: u64
+    state: u64
+}
+
+@inline
+fn better(x: f32, id: u64, y: f32, jid: u64) -> bool {
+    x > y || (x == y && id < jid)
+}
+
+fn sample_once(logits: [f32], state: u64) -> SampleResult {
+    let kv: [f32; 40] = [0.0f32; 40]
+    let ki: [u64; 40] = [0u64; 40]
+    let klen: u64 = 0u64
+    for id in 0u64..V {
+        let x: f32 = logits[id]
+        if klen < K {
+            let pos: u64 = klen
+            klen = klen + 1u64
+            kv[pos] = x
+            ki[pos] = id
+            loop {
+                if pos == 0u64 { break }
+                if !better(kv[pos], ki[pos], kv[pos - 1u64], ki[pos - 1u64]) { break }
+                let tv: f32 = kv[pos]
+                kv[pos] = kv[pos - 1u64]
+                kv[pos - 1u64] = tv
+                let ti: u64 = ki[pos]
+                ki[pos] = ki[pos - 1u64]
+                ki[pos - 1u64] = ti
+                pos = pos - 1u64
+            }
+        } else {
+            if better(x, id, kv[39u64], ki[39u64]) {
+                kv[39u64] = x
+                ki[39u64] = id
+                let pos: u64 = 39u64
+                loop {
+                    if pos == 0u64 { break }
+                    if !better(kv[pos], ki[pos], kv[pos - 1u64], ki[pos - 1u64]) { break }
+                    let tv: f32 = kv[pos]
+                    kv[pos] = kv[pos - 1u64]
+                    kv[pos - 1u64] = tv
+                    let ti: u64 = ki[pos]
+                    ki[pos] = ki[pos - 1u64]
+                    ki[pos - 1u64] = ti
+                    pos = pos - 1u64
+                }
+            }
+        }
+    }
+    let keep: u64 = klen
+    if TOP_P < 1.0f32 {
+        let mx: f64 = kv[0u64].to_f64()
+        let sum: f64 = 0.0f64
+        let i: u64 = 0u64
+        loop {
+            if i >= keep { break }
+            sum = sum + std.f64.exp(kv[i].to_f64() - mx)
+            i = i + 1u64
+        }
+        let cum: f64 = 0.0f64
+        let cut: u64 = keep
+        let j: u64 = 0u64
+        let done: bool = false
+        loop {
+            if j >= keep || done { break }
+            cum = cum + std.f64.exp(kv[j].to_f64() - mx) / sum
+            if cum >= TOP_P.to_f64() {
+                cut = j + 1u64
+                done = true
+            }
+            j = j + 1u64
+        }
+        keep = cut
+    }
+    if MIN_P > 0.0f32 {
+        let thresh: f32 = kv[0u64] + std.f32.ln(MIN_P)
+        let cut: u64 = keep
+        let j: u64 = 0u64
+        let done: bool = false
+        loop {
+            if j >= keep || done { break }
+            if kv[j] < thresh {
+                cut = j
+                done = true
+            }
+            j = j + 1u64
+        }
+        keep = cut
+    }
+    let mx2: f64 = kv[0u64].to_f64()
+    let inv_t: f64 = 1.0f64 / TEMP.to_f64()
+    let p: [f64; 40] = [0.0f64; 40]
+    let sum2: f64 = 0.0f64
+    for i in 0u64..keep {
+        p[i] = std.f64.exp((kv[i].to_f64() - mx2) * inv_t)
+        sum2 = sum2 + p[i]
+    }
+    for i in 0u64..keep {
+        p[i] = p[i] / sum2
+    }
+    let next_state: u64 = lcg(state)
+    let u: f64 = (next_state >> 11u64).to_f64() * (1.0f64 / 9007199254740992.0f64)
+    let cum2: f64 = 0.0f64
+    let pick: u64 = ki[keep - 1u64]
+    let j: u64 = 0u64
+    let done: bool = false
+    loop {
+        if j >= keep || done { break }
+        cum2 = cum2 + p[j]
+        if u < cum2 {
+            pick = ki[j]
+            done = true
+        }
+        j = j + 1u64
+    }
+    SampleResult { pick: pick, keep: keep, state: next_state }
+}
+
+fn run_sampler(iterations: u64) -> u8 needs { std.sys.Stdio } {
+    let logits = Vec.with_capacity<f32>(V)
+    let s: u64 = 123456789u64
+    for i in 0u64..V {
+        s = lcg(s)
+        let raw: i32 = ((s >> 52u64) & 0xFFFu64).to_i32() - 2048i32
+        let x: f32 = raw.to_f32() * 0.01f32
+        logits.push(x)
+    }
+    let state: u64 = s
+    let warm: u64 = state
+    let _warm_result = sample_once(logits, warm)
+    let token_sum: u64 = 0u64
+    let kept_sum: u64 = 0u64
+    let t0: u64 = std.perf.now_ns()
+    let i: u64 = 0u64
+    loop {
+        if i >= iterations { break }
+        let r = sample_once(logits, state)
+        state = r.state
+        token_sum = wrap_add(token_sum, r.pick)
+        kept_sum = wrap_add(kept_sum, r.keep)
+        i = i + 1u64
+    }
+    let t1: u64 = std.perf.now_ns()
+    let ns: f64 = (t1 - t0).to_f64() / iterations.to_f64()
+    let line = "workload=sampler ns_per_iter=${ns} checksum=${token_sum} kept=${kept_sum}\n"
+    emit(line)
+}
+
+// ---------------- matvec ----------------
+const MV_N: u64 = 2048u64
+
+fn matvec_one(m: [i8], x: [i8], mut out: [i32]) -> u64 {
+    let total: i64 = 0i64
+    let r: u64 = 0u64
+    loop {
+        if r >= MV_N { break }
+        let acc: i32 = 0i32
+        let base: u64 = r * MV_N
+        let c: u64 = 0u64
+        loop {
+            if c >= MV_N { break }
+            let mv: i32 = m[base + c].to_i32()
+            let xv: i32 = x[c].to_i32()
+            acc = acc + mv * xv
+            c = c + 1u64
+        }
+        out[r] = acc
+        total = total + acc.to_i64()
+        r = r + 1u64
+    }
+    total.to_u64()
+}
+
+@overflow(wrap)
+fn matvec_one_wrap(m: [i8], x: [i8], mut out: [i32]) -> u64 {
+    let total: i64 = 0i64
+    let r: u64 = 0u64
+    loop {
+        if r >= MV_N { break }
+        let acc: i32 = 0i32
+        let base: u64 = r * MV_N
+        let c: u64 = 0u64
+        loop {
+            if c >= MV_N { break }
+            let mv: i32 = m[base + c].to_i32()
+            let xv: i32 = x[c].to_i32()
+            acc = acc + mv * xv
+            c = c + 1u64
+        }
+        out[r] = acc
+        total = total + acc.to_i64()
+        r = r + 1u64
+    }
+    total.to_u64()
+}
+
+fn run_matvec_wrap(iterations: u64) -> u8 needs { std.sys.Stdio } {
+    let count: u64 = MV_N * MV_N
+    let m = Vec.with_capacity<i8>(count)
+    let x = Vec.with_capacity<i8>(MV_N)
+    let s: u64 = 777777777u64
+    let idx: u64 = 0u64
+    loop {
+        if idx >= count { break }
+        s = lcg(s)
+        let b: i32 = ((s >> 56u64) & 0xFFu64).to_i32() - 128i32
+        m.push(b.to_i8())
+        idx = idx + 1u64
+    }
+    let xi: u64 = 0u64
+    loop {
+        if xi >= MV_N { break }
+        s = lcg(s)
+        let b: i32 = ((s >> 56u64) & 0xFFu64).to_i32() - 128i32
+        x.push(b.to_i8())
+        xi = xi + 1u64
+    }
+    let out = Vec.filled<i32>(MV_N, 0i32)
+    let _warm = matvec_one_wrap(m, x, mut out)
+    let checksum: u64 = 0u64
+    let t0: u64 = std.perf.now_ns()
+    let i: u64 = 0u64
+    loop {
+        if i >= iterations { break }
+        checksum = wrap_add(checksum, matvec_one_wrap(m, x, mut out))
+        i = i + 1u64
+    }
+    let t1: u64 = std.perf.now_ns()
+    let ns: f64 = (t1 - t0).to_f64() / iterations.to_f64()
+    let line = "workload=matvec ns_per_iter=${ns} checksum=${checksum}\n"
+    emit(line)
+}
+
+fn run_matvec(iterations: u64) -> u8 needs { std.sys.Stdio } {
+    let count: u64 = MV_N * MV_N
+    let m = Vec.with_capacity<i8>(count)
+    let x = Vec.with_capacity<i8>(MV_N)
+    let s: u64 = 777777777u64
+    let idx: u64 = 0u64
+    loop {
+        if idx >= count { break }
+        s = lcg(s)
+        let b: i32 = ((s >> 56u64) & 0xFFu64).to_i32() - 128i32
+        m.push(b.to_i8())
+        idx = idx + 1u64
+    }
+    let xi: u64 = 0u64
+    loop {
+        if xi >= MV_N { break }
+        s = lcg(s)
+        let b: i32 = ((s >> 56u64) & 0xFFu64).to_i32() - 128i32
+        x.push(b.to_i8())
+        xi = xi + 1u64
+    }
+    let out = Vec.filled<i32>(MV_N, 0i32)
+    let _warm = matvec_one(m, x, mut out)
+    let checksum: u64 = 0u64
+    let t0: u64 = std.perf.now_ns()
+    let i: u64 = 0u64
+    loop {
+        if i >= iterations { break }
+        checksum = wrap_add(checksum, matvec_one(m, x, mut out))
+        i = i + 1u64
+    }
+    let t1: u64 = std.perf.now_ns()
+    let ns: f64 = (t1 - t0).to_f64() / iterations.to_f64()
+    let line = "workload=matvec ns_per_iter=${ns} checksum=${checksum}\n"
+    emit(line)
+}
+
+// ---------------- sort ----------------
+const SORT_N: u64 = 500000u64
+
+fn sort_one(base: [u64], mut work: Vec<u64>) -> u64 {
+    for i in 0u64..SORT_N {
+        work[i] = base[i]
+    }
+    work.sort()
+    work[0u64] + work[SORT_N / 2u64] + work[SORT_N - 1u64]
+}
+
+fn run_sort(iterations: u64) -> u8 needs { std.sys.Stdio } {
+    let base = Vec.with_capacity<u64>(SORT_N)
+    let s: u64 = 42424242u64
+    let i: u64 = 0u64
+    loop {
+        if i >= SORT_N { break }
+        s = lcg(s)
+        base.push(s >> 11u64)
+        i = i + 1u64
+    }
+    let work = Vec.filled<u64>(SORT_N, 0u64)
+    let _warm = sort_one(base, mut work)
+    let checksum: u64 = 0u64
+    let t0: u64 = std.perf.now_ns()
+    let k: u64 = 0u64
+    loop {
+        if k >= iterations { break }
+        checksum = wrap_add(checksum, sort_one(base, mut work))
+        k = k + 1u64
+    }
+    let t1: u64 = std.perf.now_ns()
+    let ns: f64 = (t1 - t0).to_f64() / iterations.to_f64()
+    let line = "workload=sort ns_per_iter=${ns} checksum=${checksum}\n"
+    emit(line)
+}
+
+fn emit(line: str) -> u8 needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(line)
+    try { std.sys.Stdio.write_out(bytes.view_of())? } catch { std.sys.IoError { .. } => { return 2u8 } }
+    0u8
+}
+
+fn parse_iterations(args: Vec<str>) -> u64 {
+    if args.len() < 2u64 { return 0u64 }
+    try { std.num.parse_u64(args[1u64])? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1u64 {
+        std.sys.Stdio.eprintln("usage: bench <sampler|matvec|sort> [iterations]")
+        return 2u8
+    }
+    let w: str = args[0u64]
+    let iterations: u64 = parse_iterations(args)
+    if w == "sampler" {
+        return run_sampler(if iterations == 0u64 { 300u64 } else { iterations })
+    }
+    if w == "matvec" {
+        return run_matvec(if iterations == 0u64 { 200u64 } else { iterations })
+    }
+    if w == "matvec-wrap" {
+        return run_matvec_wrap(if iterations == 0u64 { 200u64 } else { iterations })
+    }
+    if w == "sort" {
+        return run_sort(if iterations == 0u64 { 8u64 } else { iterations })
+    }
+    std.sys.Stdio.eprintln("unknown workload: ${w}")
+    2u8
+}

@@ -1,0 +1,10 @@
+// Minimal stdio JSON-response launcher for process-spawn latency measurement.
+namespace blood_launcher
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let input = try { std.sys.Stdio.read_all_bytes(16777216u64)? } catch { std.sys.IoError { .. } => { return 2u8 } }
+    let out = std.bytes.of_str("{\"ok\":true,\"result\":2048}\n")
+    try { std.sys.Stdio.write_out(out.view_of())? } catch { std.sys.IoError { .. } => { return 2u8 } }
+    if input.len() > 1073741824u64 { return 1u8 }
+    0u8
+}
