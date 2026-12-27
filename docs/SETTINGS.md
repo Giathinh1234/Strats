@@ -303,6 +303,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_METAL_PROMPT` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_PROMPT_CHUNK` | number | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_PROMPT_EXPERTS` | on / off | Mac | [MAC.md](MAC.md) |
+| `STRATA_METAL_PROMPT_PREFETCH_ALL_MIN` | number | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_SEG_FILL` | text | Mac | - |
 | `STRATA_METAL_STREAM` | on / off | Mac | [MAC.md](MAC.md) |
 | `STRATA_METAL_TRACE` | on / off | Mac | [MAC.md](MAC.md) |

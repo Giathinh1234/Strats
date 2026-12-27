@@ -76,8 +76,13 @@ rule.
   it on a Mac with 96 GB or more.
 - Setup skips the MTP draft layer on such a Mac. DFlash2 is still available for compatible packs. If neither drafter is
   available, the model generates one token per step. A streaming Mac with 96 GB or more keeps the MTP layer and writes `--spec 3`.
-- Prompts stream in chunks of 4096 on a streaming Mac with 96 GB or more, and 1024 on a smaller one. `STRATA_METAL_PROMPT_CHUNK=N`
-  sets it.
+- Prompts stream in chunks of 4096 on a streaming Mac with 96 GB or more, and 1024 on a smaller one. On a smaller streaming
+  Mac the engine raises the chunk to the largest of 4096, 3072, 2048 or 1536 whose buffers fit in the arena without taking a
+  layer's slots; the QSA score scratch is tiled over 256 query rows, so a 2048 chunk needs about 2.06 GB of buffers. On a
+  16 GB M5 with a 3.0 GB planned arena this chose 2048 without an environment change. `STRATA_METAL_PROMPT_CHUNK=N` sets it.
+- Short streaming prompts (fewer than `STRATA_METAL_PROMPT_PREFETCH_ALL_MIN` rows, default 97) fetch only the experts they
+  route to instead of prefetching every expert of the next layer. Measured on a 16 GB M5, a 64-token prompt took 8.5 s
+  instead of 9.5 s; `=0` restores prefetching the whole next layer.
 - The model's file must be on the internal SSD. An external disk is untested and likely much slower.
 
 ## Install
@@ -297,7 +302,8 @@ For testing. All are off unless set; the defaults are described above.
 | `STRATA_METAL_PROMPT=window` | Read the prompt through decode windows (slow, exact fallback; about 190 tok/s in an earlier measurement, 58 to 61 on an M5 Max shared with another user in the macOS 15 check). Set by Strata on macOS below 26 |
 | `STRATA_METAL_PROMPT_GEMM=0` | A streaming Mac: no prompt GEMM kernels (they need macOS 26). Set by Strata on macOS below 26 |
 | `COOP_K4=0` | Skip the matrix-layout probe (it compiles a macOS 26 kernel); the M4 tile choice is used. Set by Strata on macOS below 26 |
-| `STRATA_METAL_PROMPT_CHUNK=N` | Prompt chunk size (default 2048 resident; see streaming above) |
+| `STRATA_METAL_PROMPT_CHUNK=N` | Prompt chunk size (default 2048 resident; streaming picks the largest fitting chunk up to 4096; see streaming above) |
+| `STRATA_METAL_PROMPT_PREFETCH_ALL_MIN=N` | Streaming prompt rows from which the next layer is prefetched whole (default 97; `=0` always) |
 | `STRATA_METAL_MTP_Q8=0` | The draft layer's matrices in BF16 instead of Q8_0 |
 | `STRATA_METAL_MTP_CHAIN=0` | One GPU submission per draft step instead of one per round |
 | `STRATA_METAL_FUSE=0`, `STRATA_METAL_LAZY_FOLD=0` | Turn off two decode fusions (same tokens, slower) |
