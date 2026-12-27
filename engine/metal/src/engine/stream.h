@@ -180,6 +180,9 @@ public:
     // a prompt's scratch buffers inside the arena: region() places them (once), hold_region() empties and holds its
     // slots while a prompt runs and gives them back after
     uint8_t* region(uint64_t bytes);
+    // Whether region(bytes) would take a real region of the arena rather than falling back to a standalone
+    // allocation (window.cpp: pick the largest prompt chunk that costs the arena no extra memory).
+    bool region_fits(uint64_t bytes) const;
     void hold_region(bool hold);
     void report(FILE* f) const;
     void reset_stats();

@@ -4143,12 +4143,15 @@ bool Window::prompt_gemm_init(std::string& err) {
     // Streaming: every chunk makes one pass over the layer's experts that are not in the arena, so a longer chunk
     // streams each expert fewer times. M5 Max, UD-Q5, warm: 1024 -> 700 tok/s at 4K, 2048 -> 920, 4096 -> 1,100 (32K the
     // same). The longer chunk's buffers (4.3 GB) come out of the arena only while a prompt runs, so it is the default on a
-    // big Mac; a small one keeps 1024 (the buffers would cost it cache).
+    // big Mac; a small one keeps 1024 (the buffers would cost it cache). When the arena has room for a larger chunk
+    // (a 16 GB Mac with a smaller keep-free reserve, or a resident model), raise the streaming default to the largest
+    // chunk whose scratch fits the arena, so the prompt does not spill its buffers outside the budget.
     uint64_t phys = 0;
     size_t plen = sizeof phys;
     sysctlbyname("hw.memsize", &phys, &plen, nullptr, 0);
     const int stream_chunk = phys >= (96ull << 30) ? 4096 : 1024;
-    const int C = std::max(64, ec ? std::atoi(ec) : (stream_ ? stream_chunk : 2048)) / 64 * 64;
+    const int default_chunk = std::max(64, ec ? std::atoi(ec) : (stream_ ? stream_chunk : 2048)) / 64 * 64;
+    int C = default_chunk;
     auto pg = std::make_unique<PromptGemm>();
     PromptGemm& p = *pg;
     p.MT = C;
@@ -4166,9 +4169,13 @@ bool Window::prompt_gemm_init(std::string& err) {
     if (T("blk.0.ffn_gate_exps.weight").type >= 144) p.gu_v3 = p.dn_v3 = false;   // the trellis experts have the v2 kernels only
     const char* eq = std::getenv("STRATA_METAL_PROMPT_QSA");       // v1 | flash (default: flash with the M5's layout)
     p.flash = eq ? std::string(eq) == "flash" : p.k4;
-    const size_t MT = (size_t) C;
-    p.maxrows = C * TOPK + nexp_ * p.TM;
-    p.nblk_max = (C * TOPK + 1023) / 1024;
+    auto set_shape = [&](int c) {
+        p.MT = c;
+        p.QS = std::min(c, 256);
+        p.maxrows = c * TOPK + nexp_ * p.TM;
+        p.nblk_max = (c * TOPK + 1023) / 1024;
+    };
+    set_shape(C);
     const int MB = (int) max_cells_ / 4 + 2;
     // the buffers: measured first, then placed - on a streaming Mac inside the expert arena (a region of its slots
     // reserved only while a prompt runs: the prompt's scratch costs no decode memory), else allocated
@@ -4186,6 +4193,7 @@ bool Window::prompt_gemm_init(std::string& err) {
     auto F32 = [&](size_t n) { return AB(4 * n); };
     auto F16 = [&](size_t n) { return AB(2 * n); };
     auto make = [&] {
+        const size_t MT = (size_t) p.MT;
         const size_t mr = (size_t) p.maxrows;
         p.R = F32(MT * HC * N); p.bo = F32(MT * N); p.inj[0] = F32(MT * HC); p.inj[1] = F32(MT * HC); p.xnh = F16(MT * HC * N);
         p.V = F32(MT * (LR + HC)); p.loh = F16(MT * LR); p.mixed = F32(MT * N); p.mixh = F16(MT * N);
@@ -4193,10 +4201,13 @@ bool Window::prompt_gemm_init(std::string& err) {
         p.ygh = F16(MT * G_ZV); p.gqn = F32(MT * G_HK * G_SS); p.gkn = F32(MT * G_HK * G_SS); p.gvc = F32(MT * G_ZV);
         p.ggb = F32(MT * G_HV * 2); p.gkq = F32(MT * G_HK); p.go = F32(MT * G_ZV);
         p.qfull = F32(MT * G_QFULL); p.kcur = F32(MT * G_KV); p.vcur = F32(MT * G_KV); p.iqr = F32(MT * G_IQR); p.ikr = F32(MT * G_ID);
-        p.qcur = F32(MT * G_QOUT); p.qcurh = F16(MT * G_QOUT); p.qidx = F32(MT * G_IH * G_ID); p.scores = F32(MT * (size_t) MB);
+        p.qcur = F32(MT * G_QOUT); p.qcurh = F16(MT * G_QOUT); p.qidx = F32(MT * G_IH * G_ID);
+        p.scores = F32((size_t) p.QS * (size_t) MB);   // one QS-row slice of QSA scores at a time
         p.qids = AB(4 * MT * G_BUD);
         p.part = p.flash ? F32(16) : F32((size_t) p.QS * G_QCHUNKS * G_QH * (G_QD + 2));
-        p.XQ = F32(4 * MT * G_QOUT + 3 * (size_t) p.QS * G_QOUT + MT * G_QOUT / 16); p.xqh = F16(MT * G_QOUT);
+        // QSA flash writes xqh directly; only the v1 attention path stages its fp32 output in XQ.  Keeping the v1
+        // size off the flash path frees ~75 MB per 1024 prompt rows, which lets a small Mac's arena hold a bigger chunk.
+        p.XQ = p.flash ? F32(16) : F32(4 * MT * G_QOUT + 3 * (size_t) p.QS * G_QOUT + MT * G_QOUT / 16); p.xqh = F16(MT * G_QOUT);
         p.logits = F32(MT * nexp_); p.ids = AB(4 * MT * TOPK); p.wts = F32(MT * TOPK);
         p.bcnt = AB(4 * (size_t) p.nblk_max * nexp_); p.boff = AB(4 * (size_t) p.nblk_max * nexp_);
         p.eoff = AB(4 * nexp_); p.tiles = AB(8 * (mr / p.TM + 1)); p.meta = AB(64);
@@ -4215,6 +4226,18 @@ bool Window::prompt_gemm_init(std::string& err) {
             p.Wpk = F16((size_t) G_HCD * N); p.Wpv = F16((size_t) N * N);
         }
     };
+    if (!ec && stream_ && st_ && st_->ready()) {
+        static const int cands[] = {4096, 3072, 2048, 1536};
+        for (int cand : cands) {
+            if (cand <= C) continue;
+            set_shape(cand);
+            need = 0;
+            make();
+            if (st_->region_fits(need)) { C = cand; break; }
+        }
+    }
+    need = 0;
+    set_shape(C);
     make();
     measure = false;
     if (stream_) {
@@ -4382,11 +4405,17 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
                mtl::Arg::B(cs_), mtl::Arg::B(p.qcur), mtl::Arg::B(p.qidx), mtl::Arg::B(kq_[(size_t) qi]), mtl::Arg::B(vq_[(size_t) qi]),
                mtl::Arg::B(ksc_[(size_t) qi]), mtl::Arg::B(vsc_[(size_t) qi]), mtl::Arg::B(tail_[(size_t) qi]),
                mtl::Arg::B(dead_[(size_t) qi]), mtl::Arg::B(pooled_[(size_t) qi]), mtl::Arg::V(a), mtl::Arg::B(mrope_)}, G_QPREP, T, 256);
-            if (pos0 + T > G_BUD)
-                D(PP(p.lqsa, "qsa_score_mm"), {mtl::Arg::B(p.qidx), mtl::Arg::B(pooled_[(size_t) qi]), mtl::Arg::B(dead_[(size_t) qi]),
-                                               mtl::Arg::B(p.scores), mtl::Arg::V(a)},
-                  (uint32_t) (((pos0 + T) / 4 + 1 + 63) / 64), (T + 15) / 16, 128);
-            D(PP(p.lqsa, "qsa_topk"), {mtl::Arg::B(p.scores), mtl::Arg::B(p.qids), mtl::Arg::V(a)}, T, 1, 1024);
+            for (int t0 = 0; t0 < T; t0 += p.QS) {
+                const int ns = std::min(p.QS, T - t0);
+                QsaArgs as{(uint32_t) (pos0 + t0), 0, (uint32_t) max_cells_, (uint32_t) ns, eps_};
+                if (pos0 + T > G_BUD)
+                    D(PP(p.lqsa, "qsa_score_mm"), {mtl::Arg::B(p.qidx, (size_t) t0 * G_IH * G_ID * 4),
+                                                   mtl::Arg::B(pooled_[(size_t) qi]), mtl::Arg::B(dead_[(size_t) qi]),
+                                                   mtl::Arg::B(p.scores), mtl::Arg::V(as)},
+                      (uint32_t) (((pos0 + t0 + ns) / 4 + 1 + 63) / 64), (ns + 15) / 16, 128);
+                D(PP(p.lqsa, "qsa_topk"), {mtl::Arg::B(p.scores), mtl::Arg::B(p.qids, (size_t) t0 * G_BUD * 4),
+                                           mtl::Arg::V(as)}, ns, 1, 1024);
+            }
             if (p.flash) {
                 const uint32_t nq = (uint32_t) T * G_QOUT;
                 D(PP(p.lqsa, "qsa_q_f16"), {mtl::Arg::B(p.qcur), mtl::Arg::B(p.qcurh), mtl::Arg::V(nq)}, (nq + 255) / 256, 1, 256);

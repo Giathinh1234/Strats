@@ -839,8 +839,15 @@ void ExpertStream::finish_layer() {
     }
     if (prompt) {
         // a chunk uses nearly all of the next layer's experts: every one not in the arena is streamed in behind this
-        // layer's compute, into the LRU tail (the decode-hot experts stay)
-        if (l + 1 < nl_) {
+        // layer's compute, into the LRU tail (the decode-hot experts stay).  A short prompt routes to far fewer than
+        // ne_ experts (53 tokens use about 330 of 512), so streaming the whole next layer would read mostly unused
+        // weights; below the threshold its misses are fetched on demand (STRATA_METAL_PROMPT_PREFETCH_ALL_MIN,
+        // default 97 rows).
+        static const int prefetch_all_min = [] {
+            const char* e = std::getenv("STRATA_METAL_PROMPT_PREFETCH_ALL_MIN");
+            return e != nullptr && *e != '\0' ? std::atoi(e) : 97;
+        }();
+        if (T >= prefetch_all_min && l + 1 < nl_) {
             bool any = false;
             std::lock_guard<std::mutex> g(mu_);
             const int ln = l + 1;
@@ -864,6 +871,24 @@ void ExpertStream::finish_layer() {
         if (pre_k2_ > 0 && pred2 && l + 2 < nl_) ahead(l + 2, T, pred2, pre_k2_);
     }
     host_ms_ += now_ms() - t0;
+}
+
+bool ExpertStream::region_fits(uint64_t bytes) const {
+    for (int c = (int) chunks_.size() - 1; c >= 0; --c) {
+        if (chunks_[(size_t) c].bytes < bytes + (64ull << 20)) continue;
+        const uint8_t* end = chunks_[(size_t) c].as<uint8_t>() + chunks_[(size_t) c].bytes;
+        const uint8_t* lo = end - (bytes + PAGE - 1) / PAGE * PAGE;
+        std::vector<int> stolen(cls_.size(), 0);
+        for (int s = 0; s < (int) slots_.size(); ++s) {
+            const uint8_t* h = host_[(size_t) s];
+            const uint64_t sz = cls_[(size_t) cls_of(s)].pages * PAGE;
+            if (h + sz > lo && h < end) ++stolen[(size_t) cls_of(s)];
+        }
+        bool tight = false;
+        for (size_t i = 0; i < cls_.size(); ++i) tight = tight || (cls_[i].n > 0 && cls_[i].n - stolen[i] < ne_);
+        if (!tight) return true;
+    }
+    return false;
 }
 
 // A region of `bytes` at the end of one arena buffer, for a prompt's scratch buffers: its slots are emptied and held
