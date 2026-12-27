@@ -915,6 +915,8 @@ uint8_t* ExpertStream::region(uint64_t bytes) {
         }
         region_ = lo;
         region_bytes_ = (uint64_t) (end - lo);
+        region_standalone_ = false;
+        standalone_bytes_ = 0;
         std::fprintf(stderr, "strata metal stream: %.2f GB of the arena (%zu slots) hold a prompt's buffers while it runs\n",
                      bytes / 1e9, region_slots_.size());
         return lo;
@@ -933,9 +935,21 @@ uint8_t* ExpertStream::standalone_region(uint64_t bytes) {
     region_slots_.clear();
     region_ = (uint8_t*) m;
     region_bytes_ = 0;   // fresh zero pages; nothing in the arena to empty
+    region_standalone_ = true;
+    standalone_bytes_ = sz;
     std::fprintf(stderr, "strata metal stream: the arena is small: the prompt's %.2f GB of buffers are their own "
                          "allocation, not a region of its slots\n", bytes / 1e9);
     return region_;
+}
+
+void ExpertStream::release_standalone_region() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (!region_standalone_ || region_ == nullptr) return;
+    ::munmap(region_, (size_t) standalone_bytes_);
+    region_ = nullptr;
+    region_bytes_ = 0;
+    region_standalone_ = false;
+    standalone_bytes_ = 0;
 }
 
 void ExpertStream::hold_region(bool hold) {

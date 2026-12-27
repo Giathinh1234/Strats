@@ -632,6 +632,8 @@ private:
     // prompts on the matrix units (prompt_chunk below)
     struct PromptGemm;
     PromptGemm* pg_ = nullptr;
+    int pg_lib_ = -1, pg_lgdn_ = -1, pg_lqsa_ = -1;   // compiled prompt libraries (kept across scratch releases)
+    bool pg_auto_release_ = false;                    // scratch is a standalone mmap and no MTP layer needs p.R after a prompt
     const int32_t* cut_ids_ = nullptr;    // the routed ids the handshake reads (a prompt chunk's; else ids_)
     const mtl::Buffer* mtp_src_ = nullptr;   // the rows the draft layer's prompt K/V read (a prompt chunk's; else R_)
     double pg_ms_ = 0;
@@ -639,6 +641,7 @@ private:
 public:
     bool prompt_gemm_on(int64_t n) const;
     bool prompt_gemm_init(std::string& err);
+    void prompt_gemm_release();
     bool prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::string& err);
     int prompt_chunk_rows() const;
     void prompt_region(bool hold) { if (stream_ && st_ && st_->ready()) st_->hold_region(hold); }
@@ -2293,6 +2296,7 @@ Window* g_stream_window = nullptr;
 // (not the clean file pages it only maps), resident_size is the RSS (those pages too).  Bytes; 0 when the call fails.
 struct ProcMem {
     double footprint = 0, rss = 0;
+    double internal = 0, external = 0, compressed = 0, device = 0;
 };
 ProcMem proc_mem() {
     task_vm_info_data_t ti;
@@ -2301,6 +2305,10 @@ ProcMem proc_mem() {
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &ti, &cnt) == KERN_SUCCESS) {
         r.footprint = (double) ti.phys_footprint;
         r.rss = (double) ti.resident_size;
+        r.internal = (double) ti.internal;
+        r.external = (double) ti.external;
+        r.compressed = (double) ti.compressed;
+        r.device = (double) ti.device;
     }
     return r;
 }
@@ -2345,6 +2353,9 @@ bool Window::stream_arena(std::string& err) {
     am.allocated = used;
     const ProcMem pm0 = proc_mem();   // everything the process holds, not only the Metal buffers (the old 67% rule missed it)
     am.proc_footprint = pm0.footprint;
+    if (std::getenv("STRATA_METAL_MEMDBG"))
+        std::fprintf(stderr, "strata metal memdbg: footprint %.2f GB = internal %.2f + compressed %.2f + device %.2f (file external %.2f), rss %.2f\n",
+                     pm0.footprint / gb, pm0.internal / gb, pm0.compressed / gb, pm0.device / gb, pm0.external / gb, pm0.rss / gb);
     {   // the file cache macOS keeps before it compresses anonymous memory (a 4-byte count of pages, read into a zeroed 8)
         unsigned long long pages = 0;
         size_t pl = sizeof pages;
@@ -2679,8 +2690,12 @@ bool Window::finish(int Tn, const int32_t* tokens, int64_t pos0, bool head, int3
         const double t1 = now_ms();
         ++x.n; x.pre += tp_pre_ - t0; x.rg += tp_rg_; x.gpu += last_gpu_ms_; x.fin += t1 - tp_pre_ - tp_rg_;
         x.all += t1 - t0;
+        static const int every = [] { const char* e = std::getenv("STRATA_METAL_PROFILE_EVERY"); return e && *e ? std::max(1, std::atoi(e)) : 100; }();
         static int nprof = 0;
-        if (++nprof % 100 == 0) print_prof(true);   // cumulative; the serve loop may leave without a destructor
+        if (++nprof % every == 0) {   // cumulative; the serve loop may leave without a destructor
+            print_prof(true);
+            if (std::getenv("STRATA_METAL_STREAM_REPORT")) stream_report(stderr);
+        }
     }
     {   // STRATA_METAL_NFCHECK=1 (test tooling): every head window's logits scanned for non-finite values and the largest |logit| kept;
         // a line for the first five bad windows, and a count every 500 head windows and at the 5000th (the numeric health of STRATA_METAL_F16 and the like)
@@ -4159,9 +4174,14 @@ bool Window::prompt_gemm_init(std::string& err) {
     {
         using namespace strata_metal;
         auto cc = [&](const MslLib& L) { return cx_->compile(L.files, L.prelude); };
-        p.lib = cc(lib_prompt(kq_down_prelude(f_)));
-        p.lgdn = cc(lib_prompt_gdn());
-        p.lqsa = cc(lib_prompt_qsa());
+        if (pg_lib_ < 0) {
+            pg_lib_ = cc(lib_prompt(kq_down_prelude(f_)));
+            pg_lgdn_ = cc(lib_prompt_gdn());
+            pg_lqsa_ = cc(lib_prompt_qsa());
+        }
+        p.lib = pg_lib_;
+        p.lgdn = pg_lgdn_;
+        p.lqsa = pg_lqsa_;
     }
     p.k4 = ::coop_k4(*cx_);
     const char* eg = std::getenv("STRATA_METAL_PROMPT_EXPERTS");   // v2 | v3 (default: v3 with the M5's layout)
@@ -4246,11 +4266,39 @@ bool Window::prompt_gemm_init(std::string& err) {
     }
     make();
     pg_ = pg.release();
+    pg_auto_release_ = stream_ && !mtp_on_ && st_ && st_->ready() && st_->region_is_standalone();
     std::fprintf(stderr, "strata metal: prompts on the matrix units in chunks of %d (experts %s, QSA %s, matmul2d layout %s; "
                          "%.2f GB of buffers%s)\n", C, p.gu_v3 ? "v3" : "v2", p.flash ? "flash" : "v1", p.k4 ? "K4" : "other",
-                 need / 1e9, stream_ ? ", in the expert arena while a prompt runs" : "");
+                 need / 1e9, stream_ ? (pg_auto_release_ ? ", released between prompts" : ", in the expert arena while a prompt runs") : "");
     (void) err;
     return true;
+}
+
+// Free the prompt's standalone scratch between requests so decode and idle hold ~1.2 GB less; the compiled libraries
+// stay cached, and the next prompt_gemm_init maps the scratch again.  Skipped when an MTP drafter must keep reading
+// the last prompt chunk's rows (p.R) after the prompt.
+void Window::prompt_gemm_release() {
+    if (!pg_ || !stream_ || !st_ || mtp_on_ || !pg_auto_release_) return;
+    PromptGemm& p = *pg_;
+    auto fb = [&](mtl::Buffer& b) { cx_->free(b); };
+    for (mtl::Buffer* b : {&p.R, &p.bo, &p.inj[0], &p.inj[1], &p.xnh, &p.V, &p.loh, &p.mixed, &p.mixh, &p.qkv, &p.z, &p.al,
+                           &p.be, &p.ygh, &p.gqn, &p.gkn, &p.gvc, &p.ggb, &p.gkq, &p.go, &p.yg, &p.qfull, &p.kcur, &p.vcur,
+                           &p.iqr, &p.ikr, &p.qcur, &p.qcurh, &p.qidx, &p.scores, &p.qids, &p.part, &p.XQ, &p.xqh, &p.logits,
+                           &p.ids, &p.wts, &p.bcnt, &p.boff, &p.eoff, &p.tiles, &p.meta, &p.stok, &p.sw, &p.pos, &p.XS,
+                           &p.HS, &p.YE, &p.yr, &p.gsh, &p.ush, &p.hh, &p.ys, &p.sgv, &p.emb, &p.embh, &p.pkey, &p.pval,
+                           &p.keyn, &p.qn, &p.gated, &p.normW, &p.WD, &p.WU, &p.Wqkv, &p.Wz, &p.Wal, &p.Wbe, &p.Wout,
+                           &p.Wq, &p.Wk, &p.Wv, &p.Wiq, &p.Wik, &p.Wr, &p.Wsg, &p.Wshg, &p.Wshu, &p.Wshd, &p.Wpk, &p.Wpv,
+                           &p.mixr})
+        fb(*b);
+    delete pg_;
+    pg_ = nullptr;
+    pg_auto_release_ = false;
+    st_->release_standalone_region();
+    if (std::getenv("STRATA_METAL_MEMDBG")) {
+        const ProcMem pm = proc_mem();
+        std::fprintf(stderr, "strata metal memdbg: prompt scratch released: process holds %.2f GB (%.2f GB resident)\n",
+                     pm.footprint / 1e9, pm.rss / 1e9);
+    }
 }
 
 bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::string& err) {
@@ -4930,6 +4978,7 @@ bool prompt_run_rows(const int64_t* tokens, int64_t n, int64_t pos0,
                 ok = g_window->prompt_chunk(tk32.data(), k, pos0 + c, err) && (!on_chunk || on_chunk(nullptr, k, pos0 + c, err));
             }
             g_window->prompt_region(false);
+            if (ok) g_window->prompt_gemm_release();
             return ok;
         }
     }

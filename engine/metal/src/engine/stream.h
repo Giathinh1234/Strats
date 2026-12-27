@@ -184,6 +184,9 @@ public:
     // allocation (window.cpp: pick the largest prompt chunk that costs the arena no extra memory).
     bool region_fits(uint64_t bytes) const;
     void hold_region(bool hold);
+    // The prompt scratch was a standalone mmap (not a region of the arena): unmap it once its wrapped buffers are freed.
+    bool region_is_standalone() const { return region_standalone_; }
+    void release_standalone_region();
     void report(FILE* f) const;
     void reset_stats();
 
@@ -223,6 +226,8 @@ private:
     std::vector<int> region_slots_;
     uint8_t* region_ = nullptr;
     uint64_t region_bytes_ = 0;
+    bool region_standalone_ = false;
+    uint64_t standalone_bytes_ = 0;
     std::vector<uint32_t> code_;      // slot -> its smap value (chunk << 28 | page)
     std::vector<uint8_t*> host_;      // slot -> its CPU address
     mtl::Buffer smap_;

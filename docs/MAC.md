@@ -83,6 +83,10 @@ rule.
 - Short streaming prompts (fewer than `STRATA_METAL_PROMPT_PREFETCH_ALL_MIN` rows, default 97) fetch only the experts they
   route to instead of prefetching every expert of the next layer. Measured on a 16 GB M5, a 64-token prompt took 8.5 s
   instead of 9.5 s; `=0` restores prefetching the whole next layer.
+- When a small streaming Mac has no arena region for the prompt scratch (its own `mmap`, 1.24 GB at chunk 1024), the
+  scratch is freed after each prompt and mapped again by the next one; the compiled prompt libraries stay cached. On a
+  16 GB M5 this lowered the process footprint from 9.66 GB to 7.58 GB after a prompt, with the same 9.1 tok/s decode and
+  the same tokens over three requests. A loaded MTP layer keeps its scratch, because the drafter reads the last chunk's rows.
 - The model's file must be on the internal SSD. An external disk is untested and likely much slower.
 
 ## Install
@@ -317,6 +321,8 @@ For testing. All are off unless set; the defaults are described above.
 | `STRATA_METAL_KEEP_HOST_WEIGHTS=1` | Streaming: keep the host code's own copies of the weights (2 to 3 GB) |
 | `STRATA_METAL_F16=1` / `=0` | Decode windows of a resident model: the GEMVs of Q2_0, Q3_K-Q6_K and IQ4_XS and the Q2_0 routed experts in fp16. On in the config setup writes for a resident IQ3_S or Q2_0 pack (M5 Max: decode +9 to +15%, top-1 96-97% and mean KL 0.009-0.016 against fp32; the 61-task quality suite passes the same tasks as with it off); `=0` in the config's `env` turns it off. Other sets: off unless set. M1 Max: a 2-token window's GPU time 56-60 -> 40-41 ms, mean KL 0.009 against fp32 |
 | `STRATA_METAL_TRACE=1`, `STRATA_METAL_PROFILE=1`, `STRATA_METAL_KPROF=T` | Per-window traces, a time breakdown, per-kernel GPU times |
+| `STRATA_METAL_PROFILE_EVERY=N` | Print the profile every N windows (default 100); with `STRATA_METAL_STREAM_REPORT=1` also print the expert-stream report that often |
+| `STRATA_METAL_MEMDBG=1` | Print `phys_footprint` (internal, compressed) at arena planning and after releasing the prompt scratch |
 | `STRATA_MACOS_SENSORS=1` | The Monitor's GPU temperature and power without root (see below) |
 
 ### Temperature and power in the Monitor
