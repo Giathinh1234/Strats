@@ -1,0 +1,20 @@
+Package {
+    name: "strata_blood_arena"
+    version: "0.1.0"
+    entry: "strata_blood_arena.main"
+    ffi: Ffi {
+        symbols: [
+            "strata_blood_arena_keep",
+            "strata_blood_arena_footprint_cap",
+            "strata_blood_arena_resident_cap",
+            "strata_blood_arena_footprint_base",
+            "strata_blood_arena_avail",
+            "strata_blood_arena_ple_reserve",
+            "strata_blood_arena_budget",
+            "strata_blood_arena_footprint_plan",
+            "strata_blood_arena_resident_fits",
+            "strata_blood_arena_shrink",
+            "strata_blood_arena_grow",
+        ]
+    }
+}

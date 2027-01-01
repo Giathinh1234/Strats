@@ -1,0 +1,229 @@
+// The SSD-streaming expert arena's memory/storage budget rule.
+//
+// This package is the Blood source of truth for engine/metal/src/engine/arena_budget.h.
+// C++ callers reach the private arithmetic below through the exported C ABI at the
+// bottom of this file.  It is intentionally pure arithmetic: no allocation, no FFI,
+// no device access, so the same code runs in unit tests and inside the Metal engine.
+namespace strata_blood_arena
+
+@repr(C)
+pub struct ArenaMem {
+    phys: f64
+    working_set: f64
+    allocated: f64
+    available: f64
+    ple_mapped: f64
+    proc_footprint: f64
+    filecache_min: f64
+    keep_gb: f64
+    arena_gb: f64
+    leave_share: f64
+    from_avail: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct FootprintPlan {
+    arena: f64
+    base: f64
+    ple: f64
+    total: f64
+    cap: f64
+}
+
+priv fn gb() -> f64 {
+    1000000000.0
+}
+
+priv fn leave_share_default() -> f64 {
+    0.40
+}
+
+priv fn resident_leave_share() -> f64 {
+    0.30
+}
+
+priv fn big_mac() -> f64 {
+    64.0 * gb()
+}
+
+priv fn file_cache_headroom() -> f64 {
+    12.0 * gb()
+}
+
+priv fn fmax(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+priv fn fmin(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+priv fn arena_keep(m: ArenaMem) -> f64 {
+    if m.keep_gb >= 0.0 {
+        m.keep_gb * gb()
+    } else {
+        fmax(7.0 * gb(), 0.15 * m.phys)
+    }
+}
+
+priv fn footprint_cap(m: ArenaMem) -> f64 {
+    let share = if m.leave_share >= 0.0 { m.leave_share } else { leave_share_default() }
+    let base_leave = arena_keep(m)
+    let file_leave = if m.filecache_min > 0.0 { m.filecache_min + file_cache_headroom() } else { 0.0 }
+    let leave = if m.phys >= big_mac() {
+        fmax(fmax(base_leave, share * m.phys), file_leave)
+    } else {
+        base_leave
+    }
+    fmin(m.working_set, m.phys - leave)
+}
+
+priv fn resident_cap(m: ArenaMem) -> f64 {
+    let base_leave = arena_keep(m)
+    let leave = if m.phys >= big_mac() {
+        fmax(base_leave, resident_leave_share() * m.phys)
+    } else {
+        base_leave
+    }
+    fmin(m.working_set, m.phys - leave)
+}
+
+priv fn footprint_base(m: ArenaMem) -> f64 {
+    fmax(m.allocated, m.proc_footprint)
+}
+
+priv fn arena_avail(free_b: f64, purgeable_b: f64, inactive_b: f64, speculative_b: f64, file_b: f64) -> f64 {
+    free_b + purgeable_b + fmin(inactive_b + speculative_b, file_b)
+}
+
+priv fn arena_ple_reserve(m: ArenaMem) -> f64 {
+    if m.ple_mapped > 0.0 { m.ple_mapped } else { 0.5 * gb() }
+}
+
+priv fn arena_budget(m: ArenaMem) -> f64 {
+    if m.arena_gb >= 0.0 {
+        return m.arena_gb * gb()
+    }
+    let base = footprint_base(m)
+    let gpu = m.working_set - base - 1.0 * gb()
+    let foot = footprint_cap(m) - base - arena_ple_reserve(m)
+    let use_ram = m.phys >= big_mac() || m.from_avail != 0
+    let ram = m.available - arena_keep(m) - arena_ple_reserve(m)
+    let bounded = fmin(fmin(gpu, if use_ram { ram } else { gpu }), foot)
+    fmax(1.0 * gb(), bounded)
+}
+
+priv fn footprint_plan(m: ArenaMem, arena: f64) -> FootprintPlan {
+    let base = footprint_base(m)
+    let ple = arena_ple_reserve(m)
+    FootprintPlan {
+        arena: arena,
+        base: base,
+        ple: ple,
+        total: arena + base + ple,
+        cap: footprint_cap(m),
+    }
+}
+
+priv fn resident_fits(phys: f64, working_set: f64, model_bytes: f64, overhead: f64) -> bool {
+    let m = ArenaMem {
+        phys: phys,
+        working_set: working_set,
+        allocated: 0.0,
+        available: 0.0,
+        ple_mapped: 0.0,
+        proc_footprint: 0.0,
+        filecache_min: 0.0,
+        keep_gb: -1.0,
+        arena_gb: -1.0,
+        leave_share: -1.0,
+        from_avail: 0,
+    }
+    model_bytes + overhead <= resident_cap(m)
+}
+
+priv fn arena_shrink(m: ArenaMem, planned: f64, available_now: f64) -> f64 {
+    if m.arena_gb >= 0.0 {
+        return planned
+    }
+    let now = ArenaMem {
+        phys: m.phys,
+        working_set: m.working_set,
+        allocated: m.allocated,
+        available: available_now,
+        ple_mapped: m.ple_mapped,
+        proc_footprint: m.proc_footprint,
+        filecache_min: m.filecache_min,
+        keep_gb: m.keep_gb,
+        arena_gb: m.arena_gb,
+        leave_share: m.leave_share,
+        from_avail: m.from_avail,
+    }
+    fmin(planned, arena_budget(now))
+}
+
+priv fn arena_grow(m: ArenaMem, available_now: f64, step: f64, unfilled: f64) -> bool {
+    if m.arena_gb >= 0.0 {
+        return true
+    }
+    if m.phys >= big_mac() || m.from_avail != 0 {
+        return available_now + unfilled - step >= arena_keep(m) + arena_ple_reserve(m)
+    }
+    let floor = fmax(2.0 * gb(), 0.0625 * m.phys) + arena_ple_reserve(m)
+    available_now + unfilled - step >= floor && available_now >= 1.0 * gb()
+}
+
+@export("strata_blood_arena_keep")
+pub fn export_arena_keep(m: ArenaMem) -> f64 {
+    arena_keep(m)
+}
+
+@export("strata_blood_arena_footprint_cap")
+pub fn export_footprint_cap(m: ArenaMem) -> f64 {
+    footprint_cap(m)
+}
+
+@export("strata_blood_arena_resident_cap")
+pub fn export_resident_cap(m: ArenaMem) -> f64 {
+    resident_cap(m)
+}
+
+@export("strata_blood_arena_footprint_base")
+pub fn export_footprint_base(m: ArenaMem) -> f64 {
+    footprint_base(m)
+}
+
+@export("strata_blood_arena_avail")
+pub fn export_arena_avail(free_b: f64, purgeable_b: f64, inactive_b: f64, speculative_b: f64, file_b: f64) -> f64 {
+    arena_avail(free_b, purgeable_b, inactive_b, speculative_b, file_b)
+}
+
+@export("strata_blood_arena_ple_reserve")
+pub fn export_arena_ple_reserve(m: ArenaMem) -> f64 {
+    arena_ple_reserve(m)
+}
+
+@export("strata_blood_arena_budget")
+pub fn export_arena_budget(m: ArenaMem) -> f64 {
+    arena_budget(m)
+}
+
+@export("strata_blood_arena_footprint_plan")
+pub fn export_footprint_plan(m: ArenaMem, arena: f64) -> FootprintPlan {
+    footprint_plan(m, arena)
+}
+
+@export("strata_blood_arena_resident_fits")
+pub fn export_resident_fits(phys: f64, working_set: f64, model_bytes: f64, overhead: f64) -> bool {
+    resident_fits(phys, working_set, model_bytes, overhead)
+}
+
+@export("strata_blood_arena_shrink")
+pub fn export_arena_shrink(m: ArenaMem, planned: f64, available_now: f64) -> f64 {
+    arena_shrink(m, planned, available_now)
+}
+
+@export("strata_blood_arena_grow")
+pub fn export_arena_grow(m: ArenaMem, available_now: f64, step: f64, unfilled: f64) -> bool {
+    arena_grow(m, available_now, step, unfilled)
+}

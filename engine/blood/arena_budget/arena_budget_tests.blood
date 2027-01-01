@@ -1,0 +1,212 @@
+namespace strata_blood_arena
+
+priv fn gb_t() -> f64 {
+    1000000000.0
+}
+
+priv fn abs_t(x: f64) -> f64 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+priv fn mem(phys: f64, working_set: f64, allocated: f64, available: f64) -> ArenaMem {
+    ArenaMem {
+        phys: phys,
+        working_set: working_set,
+        allocated: allocated,
+        available: available,
+        ple_mapped: 0.0,
+        proc_footprint: 0.0,
+        filecache_min: 0.0,
+        keep_gb: -1.0,
+        arena_gb: -1.0,
+        leave_share: -1.0,
+        from_avail: 0,
+    }
+}
+
+priv fn close_t(a: f64, b: f64, eps: f64) -> bool {
+    abs_t(a - b) < eps
+}
+
+test "m5 max arena keep, budget, caps, and ple reserve" {
+    let g = gb_t()
+    let m5 = mem(137.4 * g, 115.4 * g, 7.0 * g, 97.7 * g)
+    assert close_t(arena_keep(m5), 0.15 * 137.4 * g, 1e6)
+    let b5 = arena_budget(m5)
+    assert b5 <= 97.7 * g - 20.6 * g - 0.5 * g + 1e6
+    assert b5 > 70.0 * g
+
+    let m5r = mem(137.4 * g, 115.4 * g, 7.0 * g, 97.7 * g)
+    let m5r = ArenaMem {
+        phys: m5r.phys, working_set: m5r.working_set, allocated: m5r.allocated, available: m5r.available,
+        ple_mapped: 50.7 * g, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert arena_budget(m5r) <= b5 - 48.0 * g
+
+    assert close_t(footprint_cap(m5), 0.60 * 137.4 * g, 1e6)
+    assert close_t(resident_cap(m5), 0.70 * 137.4 * g, 1e6)
+}
+
+test "m4 32gb floor, cap rule, and old from_avail rule" {
+    let g = gb_t()
+    let m4 = mem(34.4 * g, 26.8 * g, 3.3 * g, 17.8 * g)
+    assert close_t(arena_keep(m4), 7.0 * g, 1e6)
+    let old = ArenaMem {
+        phys: m4.phys, working_set: m4.working_set, allocated: m4.allocated, available: m4.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert close_t(arena_budget(old), (17.8 - 7.0 - 0.5) * g, 1e6)
+    assert close_t(arena_budget(m4), (26.8 - 3.3 - 1.0) * g, 1e6)
+    assert close_t(footprint_cap(m4), 26.8 * g, 1e6)
+    assert close_t(resident_cap(m4), 26.8 * g, 1e6)
+}
+
+test "overrides and minimum arena" {
+    let g = gb_t()
+    let m4 = mem(34.4 * g, 26.8 * g, 3.3 * g, 17.8 * g)
+    let o = ArenaMem {
+        phys: m4.phys, working_set: m4.working_set, allocated: m4.allocated, available: m4.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: 12.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert close_t(arena_budget(o), (17.8 - 12.0 - 0.5) * g, 1e6)
+    let o2 = ArenaMem {
+        phys: o.phys, working_set: o.working_set, allocated: o.allocated, available: o.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: 12.0, arena_gb: 10.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert close_t(arena_budget(o2), 10.0 * g, 1e6)
+    assert close_t(arena_shrink(o2, 10.0 * g, 1.0 * g), 10.0 * g, 1e6)
+    let tiny = mem(16.0 * g, 10.0 * g, 9.5 * g, 8.0 * g)
+    assert close_t(arena_budget(tiny), 1.0 * g, 1e6)
+    let m16 = mem(17.2 * g, 11.0 * g, 3.0 * g, 9.0 * g)
+    assert close_t(arena_keep(m16), 7.0 * g, 1e6)
+}
+
+test "filecache floor, leave share, held footprint, and plan over cap" {
+    let g = gb_t()
+    let m5 = mem(137.4 * g, 115.4 * g, 7.0 * g, 97.7 * g)
+    let fc = ArenaMem {
+        phys: m5.phys, working_set: m5.working_set, allocated: m5.allocated, available: m5.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 37.2 * g, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert close_t(footprint_cap(fc), 0.60 * 137.4 * g, 1e6)
+    let fc2 = ArenaMem {
+        phys: m5.phys, working_set: m5.working_set, allocated: m5.allocated, available: m5.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 50.0 * g, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert close_t(footprint_cap(fc2), (137.4 - 62.0) * g, 1e6)
+    let gpu = ArenaMem {
+        phys: m5.phys, working_set: m5.working_set, allocated: m5.allocated, available: 200.0 * g,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert close_t(arena_budget(gpu), (0.60 * 137.4 - 7.0 - 0.5) * g, 1e6)
+    let q6 = mem(137.4 * g, 115.4 * g, 7.5 * g, 125.0 * g)
+    assert arena_budget(q6) <= 74.5 * g && arena_budget(q6) > 74.0 * g
+    let held = ArenaMem {
+        phys: q6.phys, working_set: q6.working_set, allocated: q6.allocated, available: q6.available,
+        ple_mapped: 0.0, proc_footprint: 15.1 * g, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert close_t(arena_budget(held), arena_budget(q6) - 7.6 * g, 1e6)
+    let fp = footprint_plan(held, arena_budget(held))
+    assert fp.total <= fp.cap + 1e6
+    assert close_t(fp.total, fp.cap, 1e6)
+    assert 137.4 * g - fp.total >= 0.40 * 137.4 * g - 1e6
+    assert close_t(fp.total, 82.4 * g, 0.1 * g)
+    assert close_t(fp.arena, 66.8 * g, 0.1 * g)
+    let ex = ArenaMem {
+        phys: q6.phys, working_set: q6.working_set, allocated: q6.allocated, available: q6.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: 90.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    let fpex = footprint_plan(ex, arena_budget(ex))
+    assert close_t(fpex.arena, 90.0 * g, 1e6)
+    assert fpex.total > fpex.cap + 1e6
+    let ex60 = ArenaMem {
+        phys: q6.phys, working_set: q6.working_set, allocated: q6.allocated, available: q6.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: 60.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    let fp60 = footprint_plan(ex60, arena_budget(ex60))
+    assert fp60.total <= fp60.cap + 1e6
+    let sh = ArenaMem {
+        phys: q6.phys, working_set: q6.working_set, allocated: q6.allocated, available: q6.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: 0.30, from_avail: 0,
+    }
+    assert close_t(footprint_cap(sh), 0.70 * 137.4 * g, 1e6)
+}
+
+test "working set vs ram share at 64gb and 96gb" {
+    let g = gb_t()
+    let m64 = mem(68.7 * g, 48.0 * g, 5.0 * g, 55.0 * g)
+    assert close_t(footprint_cap(m64), 41.2 * g, 0.1 * g)
+    assert close_t(resident_cap(m64), 48.0 * g, 1e6)
+    let m96 = mem(103.1 * g, 77.3 * g, 6.0 * g, 90.0 * g)
+    assert close_t(footprint_cap(m96), 0.60 * 103.1 * g, 1e6)
+    assert close_t(resident_cap(m96), 0.70 * 103.1 * g, 1e6)
+}
+
+test "resident pack fits and availability" {
+    let g = gb_t()
+    let g12 = 12.0 * 1073741824.0
+    assert resident_fits(137.4 * g, 115.4 * g, 54.8 * g, g12)
+    assert resident_fits(137.4 * g, 115.4 * g, 82.5 * g, g12)
+    assert !resident_fits(137.4 * g, 115.4 * g, 103.9 * g, g12)
+    assert !resident_fits(34.4 * g, 26.8 * g, 37.6 * g, g12)
+    assert close_t(arena_avail(6.3 * g, 0.07 * g, 10.4 * g, 0.1 * g, 14.1 * g), 16.87 * g, 1e6)
+    assert close_t(arena_avail(6.3 * g, 0.07 * g, 10.4 * g, 0.1 * g, 2.0 * g), 8.37 * g, 1e6)
+}
+
+test "shrink and grow rules" {
+    let g = gb_t()
+    let m5 = mem(137.4 * g, 115.4 * g, 7.0 * g, 97.7 * g)
+    let b5 = arena_budget(m5)
+    let s1 = arena_shrink(m5, b5, 60.0 * g)
+    assert s1 < b5
+    assert close_t(s1, (60.0 - 20.61 - 0.5) * g, 0.1 * g)
+    assert close_t(arena_shrink(m5, b5, 130.0 * g), b5, 1e6)
+    let m4 = mem(34.4 * g, 26.8 * g, 3.3 * g, 17.8 * g)
+    let s4 = ArenaMem {
+        phys: m4.phys, working_set: m4.working_set, allocated: m4.allocated, available: 17.8 * g,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert arena_grow(s4, 17.8 * g, 1.5 * g, 0.0)
+    assert !arena_grow(s4, 8.9 * g, 1.5 * g, 0.0)
+    assert arena_grow(s4, 9.0 * g, 1.5 * g, 0.0)
+    let pin = ArenaMem {
+        phys: s4.phys, working_set: s4.working_set, allocated: s4.allocated, available: s4.available,
+        ple_mapped: 0.0, proc_footprint: 0.0, filecache_min: 0.0, keep_gb: -1.0, arena_gb: 12.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert arena_grow(pin, 1.0 * g, 1.5 * g, 0.0)
+    // the m1 max 32 GB cap plan from #7849
+    let m1 = mem(34.4 * g, 26.8 * g, 3.23 * g, 12.3 * g)
+    let m1 = ArenaMem {
+        phys: m1.phys, working_set: m1.working_set, allocated: m1.allocated, available: m1.available,
+        ple_mapped: 0.0, proc_footprint: 6.58 * g, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    // unfilled add-back: chunk buffers already taken are not external pressure, so the fill proceeds.
+    let unf = ArenaMem {
+        phys: m1.phys, working_set: m1.working_set, allocated: m1.allocated, available: 2.86 * g,
+        ple_mapped: 0.0, proc_footprint: 6.58 * g, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 0,
+    }
+    assert !arena_grow(unf, 2.86 * g, 1.6 * g, 0.0)
+    assert arena_grow(unf, 2.86 * g, 1.6 * g, 19.2 * g)
+    assert close_t(arena_budget(m1), 19.2 * g, 0.05 * g)
+    let was = ArenaMem {
+        phys: m1.phys, working_set: m1.working_set, allocated: m1.allocated, available: m1.available,
+        ple_mapped: 0.0, proc_footprint: 6.58 * g, filecache_min: 0.0, keep_gb: -1.0, arena_gb: -1.0,
+        leave_share: -1.0, from_avail: 1,
+    }
+    assert close_t(arena_budget(was), 4.8 * g, 0.1 * g)
+}

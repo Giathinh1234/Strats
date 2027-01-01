@@ -1,0 +1,4 @@
+namespace strata_blood_arena
+
+pub fn main() {
+}
