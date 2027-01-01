@@ -80,11 +80,17 @@ The host starts without a control Python process or engine. On Asahi it reports
   `targets.host_only_launch_reason(vars(args))`; `--status`, `--list-presets`, `--stop`,
   `--delete-preset` and `--show-key` remain available. The generic `linux-aarch64` backend
   matrix is unchanged, so NVIDIA DGX Spark (GB10) CUDA support still works on non-Apple ARM64 Linux.
-- `npm run host` prints the same warning before the HTTP server starts, including the fact that
-  unified memory is not a RAM-to-VRAM switch on Linux because the Apple GPU engine backend is absent.
+- `npm run host` prints the same warning before the HTTP server starts. It explains that Linux
+  may label system-RAM-backed DRM/GEM memory as VRAM, but that is the same physical pool and the
+  Apple GPU compute backend is still absent.
+- Linux DRM probes in `app/host/server/device-probes.mjs` recognize Apple vendor `0x106b` and
+  Apple device-tree compatible strings. They read `mem_info_vram_total`/`mem_info_vram_used`
+  when present and mark Apple/Asahi memory as `memoryType: "system"`,
+  `vramBacking: "system-ram"`, and `backend: "none"` for Strata compute.
 
 Detection lives in `app/host/server/platform-support.mjs` (`appleSiliconLinux`,
-`hostOnlyStatus`, `stratsAppDataDir`) and `terminal/strata_control/targets.py`
+`hostOnlyStatus`, `stratsAppDataDir`), `app/host/server/device-probes.mjs`
+(`parseDrmGpu`, `detectDrmGpus`), and `terminal/strata_control/targets.py`
 (`apple_silicon_linux`, `host_only_reason`). Tests can force the mode with
 `STRATA_TEST_ASAHI_LINUX=1`; that hook is for tests only.
 
@@ -122,8 +128,9 @@ python3 -m unittest terminal.tests.terminal.test_asahi_linux terminal.tests.term
 python3 -m pytest terminal/tests/terminal
 ```
 
-The focused Asahi host test is `app/host/tests/asahi-host-only.test.mjs`. It covers detection,
-data folder selection, hardware/harness output, MCP tools, and every refused route.
+The focused Asahi host tests are `app/host/tests/asahi-host-only.test.mjs` and
+`app/host/tests/drm-memory-accounting.test.mjs`. They cover detection, DRM VRAM/system-memory
+accounting, data folder selection, hardware/harness output, MCP tools, and every refused route.
 
 ### Hermes
 

@@ -39,7 +39,7 @@ test('hostOnlyStatus names the missing engine and hostOnlyRefusal is its message
   assert.match(hostOnlyRefusal(on), /No inference engine/);
 });
 
-test('the early launcher banner explicitly rules out a RAM-to-VRAM switch', () => {
+test('the early launcher banner explains Linux VRAM accounting without promising an engine', () => {
   const off = hostOnlyBannerLines({ enabled: false });
   assert.deepEqual(off, []);
   const on = hostOnlyBannerLines({
@@ -48,7 +48,8 @@ test('the early launcher banner explicitly rules out a RAM-to-VRAM switch', () =
     detail: 'Metal is macOS only.',
   }).join('\n');
   assert.match(on, /HOST-ONLY/);
-  assert.match(on, /no RAM-to-VRAM switch/);
+  assert.match(on, /system-RAM-backed DRM\/GEM memory as VRAM/);
+  assert.match(on, /same physical pool/);
   assert.match(on, /Metal is macOS only/);
 });
 
@@ -84,9 +85,17 @@ test('harnessInfo exposes host-only mode with no models', () => {
   const info = harnessInfo({
     port: 47837,
     state: { instances: [], installed: { models: [{ model: 'q2_0', model_name: 'Qwen3.8', ready: true }] } },
-    hostOnly: { enabled: true, kind: 'asahi-linux', reason: 'No inference engine for Apple Silicon Linux (Asahi) yet.', detail: 'Web host only.' },
+    hostOnly: {
+      enabled: true,
+      kind: 'asahi-linux',
+      reason: 'No inference engine for Apple Silicon Linux (Asahi) yet.',
+      detail: 'Web host only.',
+      vramIsSystemBacked: true,
+      reportedVramGb: 2,
+    },
   });
   assert.equal(info.hostOnly.enabled, true);
+  assert.equal(info.hostOnly.reportedVramGb, 2);
   assert.deepEqual(info.models, []);
   assert.equal(info.autoStart, false);
   assert.equal(info.baseUrl, 'http://127.0.0.1:47837/v1');
@@ -143,6 +152,8 @@ test('host-only Asahi server runs settings/MCP/status but refuses model, chat an
   const harness = await get('/api/harness');
   assert.equal(harness.hostOnly.enabled, true);
   assert.equal(harness.hostOnly.kind, 'asahi-linux');
+  assert.equal(harness.hostOnly.vramIsSystemBacked, true);
+  assert.equal(harness.hostOnly.memoryAccounting, 'linux-drm-system-ram');
   assert.deepEqual(harness.models, []);
   assert.equal(harness.autoStart, false);
   assert.equal(harness.mcpUrl, `${base}/mcp`);

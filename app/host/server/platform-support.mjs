@@ -46,7 +46,7 @@ export function hostOnlyStatus(opts = {}) {
     kind: 'asahi-linux',
     backend: 'none',
     reason: 'No inference engine for Apple Silicon Linux (Asahi) yet.',
-    detail: 'Strata’s engine uses Apple Metal, which exists only on macOS. On Asahi Linux the web host, Server tab and MCP endpoint run, but models cannot load or answer until an Apple GPU engine backend for Linux exists.',
+    detail: 'Strata’s engine uses Apple Metal, which exists only on macOS. On Asahi Linux the web host, Server tab and MCP endpoint run, but models cannot load or answer until an Apple GPU engine backend for Linux exists. Linux may report a driver/GEM reservation as VRAM; on Apple Silicon that memory is still the same physical system RAM, not an extra memory pool.',
   };
 }
 
@@ -69,7 +69,8 @@ export function hostOnlyBannerLines(hostOnly = hostOnlyStatus()) {
     'The Strats is starting in HOST-ONLY mode on Apple Silicon Linux (Asahi).',
     `  ${hostOnly.reason}`,
     `  ${hostOnly.detail}`,
-    '  There is no RAM-to-VRAM switch here: Linux does not provide the Metal engine backend.',
+    '  Linux may label system-RAM-backed DRM/GEM memory as VRAM; it is the same physical pool, not extra RAM.',
+    '  No Strata compute backend exists for the Asahi/Apple GPU yet, so inference stays disabled.',
     '  The web UI, Server tab and MCP endpoint still start; model load, chat and fine-tune return 503.',
     '  See docs/ASAHI_LINUX.md and docs/LINUX_AI_HANDOFF.md.',
   ];

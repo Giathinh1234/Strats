@@ -54,9 +54,26 @@ export async function detect({ force = false } = {}) {
 
   const cpu = await detectCpu(platform);
   const gpus = forced?.gpus ?? await detectGpus(platform, totalGb);
-  const hostOnly = hostOnlyStatus({ platform, arch });
+  const hostOnlyBase = hostOnlyStatus({ platform, arch });
+  const systemBackedGpu = gpus.find(g => g.vendor === 'apple' && g.unified && g.vramBacking === 'system-ram') ?? null;
+  const hostOnly = hostOnlyBase.enabled
+    ? {
+        ...hostOnlyBase,
+        memoryAccounting: 'linux-drm-system-ram',
+        vramIsSystemBacked: true,
+        reportedVramGb: systemBackedGpu?.vramGb ?? null,
+        ...(systemBackedGpu?.vramUsedGb != null ? { reportedVramUsedGb: systemBackedGpu.vramUsedGb } : {}),
+      }
+    : hostOnlyBase;
   const accelerator = hostOnly.enabled
-    ? { backend: 'none', label: 'Host-only (no inference engine for Apple Silicon Linux)', usableVramGb: 0, unified: true }
+    ? {
+        backend: 'none',
+        label: 'Host-only (no inference engine for Apple Silicon Linux)',
+        usableVramGb: 0,
+        unified: true,
+        vramIsSystemBacked: true,
+        reportedVramGb: systemBackedGpu?.vramGb ?? 0,
+      }
     : pickAccelerator(gpus, cpu, totalGb);
 
   const hw = {
@@ -84,7 +101,7 @@ export async function detect({ force = false } = {}) {
     },
     gpus,
     accelerator,
-    ...(hostOnly.enabled ? { hostOnly: { enabled: true, kind: hostOnly.kind, reason: hostOnly.reason, detail: hostOnly.detail } } : {}),
+    ...(hostOnly.enabled ? { hostOnly } : {}),
     checks: [],
     verdict: { ok: true, headline: '', detail: '' },
     recommendedVariantId: '',

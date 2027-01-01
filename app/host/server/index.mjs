@@ -1754,7 +1754,8 @@ async function api(req, res, path, method, url) {
 
   // One place a harness can discover the API, the models and the auto-load contract.
   if (path === '/api/harness' && method === 'GET') {
-    return json(res, 200, harnessInfo({ port: PORT, state: native.state(), qwen4: await qwen4ModelEntry(), hostOnly: HOST_ONLY_INFO }));
+    const hw = await hardware.detect();
+    return json(res, 200, harnessInfo({ port: PORT, state: native.state(), qwen4: await qwen4ModelEntry(), hostOnly: hw.hostOnly ?? HOST_ONLY_INFO }));
   }
 
   // --- Strata Control: what the installed app runs on, and what it will not do ---------------------

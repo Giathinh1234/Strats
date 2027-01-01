@@ -16,7 +16,16 @@ export interface HarnessInfo {
   tools: boolean;
   autoStart: boolean;
   background?: boolean;
-  hostOnly?: { enabled: boolean; kind?: string; reason?: string; detail?: string };
+  hostOnly?: {
+    enabled: boolean;
+    kind?: string;
+    reason?: string;
+    detail?: string;
+    memoryAccounting?: string;
+    vramIsSystemBacked?: boolean;
+    reportedVramGb?: number | null;
+    reportedVramUsedGb?: number | null;
+  };
   models: HarnessModel[];
   note?: string;
 }

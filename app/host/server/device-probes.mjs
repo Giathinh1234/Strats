@@ -2,6 +2,7 @@
 import { readFile, readdir, realpath } from 'node:fs/promises';
 import { probe, round } from './util.mjs';
 import { windowsGpuReading } from './windows-gpu.mjs';
+import { appleSiliconLinux } from './platform-support.mjs';
 
 /** Unified GPUs share one system memory pool; dedicated GPUs each have their own. */
 export function gpuMemoryTotals(devices, readings) {
@@ -66,6 +67,57 @@ async function read(path) { try {return (await readFile(path,'utf8')).trim();} c
 async function list(path) {try{return await readdir(path);}catch{return [];}}
 /** A server's remote-console chip (ASPEED), a virtual display or a framebuffer is not a graphics card: no maker we know and no memory of its own. */
 export function isComputeAdapter(vendor,vramBytes) { return vendor!=='unknown'||vramBytes>0; }
+
+export const DRM_VENDOR_IDS = Object.freeze({
+  '0x1002': 'amd',
+  '0x106b': 'apple',
+  '0x10de': 'nvidia',
+  '0x8086': 'intel',
+});
+
+/** PCI vendor id, with Apple device-tree compatibility as a fallback for platform DRM devices. */
+export function parseDrmVendor(vendorId, compatible = '') {
+  const id = String(vendorId ?? '').trim().toLowerCase();
+  if (DRM_VENDOR_IDS[id]) return DRM_VENDOR_IDS[id];
+  if (/apple|asahi/i.test(String(compatible))) return 'apple';
+  return 'unknown';
+}
+
+/**
+ * Parse one Linux DRM device. Apple Silicon/Asahi GPU memory is system RAM even when a driver exposes it
+ * through mem_info_vram_*; keep that distinction so the UI does not mistake a GEM reservation for extra VRAM.
+ */
+export function parseDrmGpu(input = {}) {
+  const vendor = input.appleSilicon === true ? 'apple' : parseDrmVendor(input.vendorId, input.compatible);
+  const vramTotalBytes = number(input.vramTotalBytes);
+  const vramUsedBytes = number(input.vramUsedBytes);
+  if (vendor !== 'apple' && !isComputeAdapter(vendor, vramTotalBytes)) return null;
+
+  const unified = vendor === 'apple' || (vendor === 'intel' && !(vramTotalBytes > 0));
+  const memoryType = unified ? 'system' : 'dedicated';
+  const gpu = {
+    id: input.id ?? `drm:${input.busId ?? 'unknown'}`,
+    index: input.index ?? 0,
+    busId: input.busId,
+    vendor,
+    name: String(input.name ?? '').replace(/^[^ ]+\s+[^:]+:\s*/, '').trim()
+      || (vendor === 'apple' ? 'Apple GPU (Linux DRM)' : `${vendor.toUpperCase()} GPU`),
+    vramGb: vramTotalBytes === null ? 0 : round(vramTotalBytes / 1024 ** 3, 1),
+    ...(vramUsedBytes !== null ? { vramUsedGb: round(vramUsedBytes / 1024 ** 3, 2) } : {}),
+    unified,
+    memoryType,
+    vramBacking: unified ? 'system-ram' : 'dedicated-vram',
+    ...(unified ? {
+      memoryNote: 'Linux/DRM may report system-RAM-backed GPU/GEM memory as VRAM. It is the same physical memory pool, not extra VRAM.',
+    } : {}),
+    // The Apple GPU may expose Vulkan graphics, but Strata has no Linux Apple-GPU compute backend.
+    backend: vendor === 'apple' ? 'none' : 'vulkan',
+    ...(vendor === 'apple' ? { linuxGraphics: 'vulkan' } : {}),
+    sensorPath: input.sensorPath,
+  };
+  return gpu;
+}
+
 /**
  * The temperature of an amdgpu card from its hwmon inputs [{label, milli}]: the edge sensor (what nvtop and rocm-smi show), else the
  * junction, else the first one that has a plausible value. Cards such as the Instinct line have no edge sensor. 0 is no reading.
@@ -78,16 +130,35 @@ export function pickGpuTemperature(inputs) {
 }
 export async function detectDrmGpus() {
   const result=[];
+  const appleLinux = appleSiliconLinux({ platform: 'linux', arch: process.arch });
   for(const card of (await list('/sys/class/drm')).filter(n=>/^card\d+$/.test(n))) {
     const device=`/sys/class/drm/${card}/device`;
     let resolved;try{resolved=await realpath(device);}catch{continue;}
-    const busId=resolved.split('/').at(-1),vendorId=await read(`${device}/vendor`);
-    const vendor={'0x1002':'amd','0x8086':'intel','0x10de':'nvidia'}[vendorId]??'unknown';
-    const name=await probe('lspci',['-s',busId]);
-    let bytes=number(await read(`${device}/mem_info_vram_total`));
-    if(bytes===null&&vendor==='intel')bytes=number(await read(`${device}/tile0/physical_vram_size_bytes`))??number(await read(`${device}/lmem_total_bytes`));
-    if(!isComputeAdapter(vendor,bytes))continue;
-    result.push({id:`drm:${busId}`,index:result.length,busId,vendor,name:name.replace(/^[^ ]+\s+[^:]+:\s*/,'')||`${vendor.toUpperCase()} GPU`,vramGb:bytes===null?0:round(bytes/1024**3,1),unified:vendor==='intel'&&!(bytes>0),backend:'vulkan',sensorPath:device});
+    const busId=resolved.split('/').at(-1);
+    const [vendorId, compatible, lspciName, vramTotalRaw, vramUsedRaw, intelTile, intelLmem] = await Promise.all([
+      read(`${device}/vendor`),
+      read(`${device}/of_node/compatible`),
+      probe('lspci',['-s',busId]),
+      read(`${device}/mem_info_vram_total`),
+      read(`${device}/mem_info_vram_used`),
+      read(`${device}/tile0/physical_vram_size_bytes`),
+      read(`${device}/lmem_total_bytes`),
+    ]);
+    let vramTotalBytes = number(vramTotalRaw);
+    if(vramTotalBytes===null&&parseDrmVendor(vendorId,compatible)==='intel') {
+      vramTotalBytes = number(intelTile) ?? number(intelLmem);
+    }
+    const gpu = parseDrmGpu({
+      busId,
+      vendorId,
+      compatible,
+      name: lspciName,
+      vramTotalBytes,
+      vramUsedBytes: vramUsedRaw,
+      sensorPath: device,
+      appleSilicon: appleLinux,
+    });
+    if (gpu) result.push(gpu);
   }
   return result;
 }

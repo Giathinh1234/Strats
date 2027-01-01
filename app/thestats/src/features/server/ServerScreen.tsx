@@ -71,6 +71,11 @@ export function ServerScreen() {
             />
             <p className="fine"><strong>{info?.hostOnly?.reason}</strong></p>
             <p className="fine">{info?.hostOnly?.detail}</p>
+            <p className="fine">
+              {typeof info?.hostOnly?.reportedVramGb === 'number' && info.hostOnly.reportedVramGb > 0
+                ? `Linux/DRM reports ${info.hostOnly.reportedVramGb} GB of GPU/VRAM memory. It is system-RAM-backed on Apple Silicon: the same physical memory pool, not extra VRAM.`
+                : 'If Linux reports GPU/VRAM memory, the host labels it as system-RAM-backed DRM/GEM memory rather than extra dedicated VRAM.'}
+            </p>
           </Card>
         ) : null}
         <Card className="storage-card">

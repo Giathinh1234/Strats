@@ -72,9 +72,34 @@ starts, sets `STRATA_STRATS=1`, `STRATA_PORT=47837`, `STRATA_BIND=127.0.0.1` and
 address or port, set `STRATA_BIND` or `STRATA_PORT` before starting; keep the default loopback
 binding unless you have a reason to expose it.
 
-The warning is not a RAM-to-VRAM switch. Unified memory removes CPU/GPU copies on macOS, but
-Linux/Asahi still lacks the Apple GPU engine backend, and a model larger than RAM cannot become
-fully resident merely by calling memory “VRAM”.
+## Why Linux can show “VRAM”
+
+Linux accounting is not identical to macOS. The Asahi/DRM driver or the kernel may reserve GPU
+memory, expose GEM buffer memory, or report a `mem_info_vram_total` value. If a tool says the
+system “took 2 GB of RAM as VRAM”, that can be a real driver/GEM reservation or a DRM memory
+reading.
+
+It is still the same physical memory pool. On an Apple Silicon Mac there is no separate VRAM
+stick: a 2 GB GPU reservation leaves less system RAM for the OS, model weights, KV cache and
+scratch buffers. It is not an extra 2 GB on top of the machine's RAM, and it does not make a
+37.6 GB model resident on a 16 GB machine.
+
+The host reads standard DRM `mem_info_vram_*` files when present and labels Apple/Asahi GPU
+memory as `memoryType: "system"` with `vramBacking: "system-ram"`. The Server tab shows the
+reported amount, but the accelerator remains host-only because Strata has no Linux Apple-GPU
+compute backend.
+
+Useful commands when checking a specific Asahi install:
+
+```sh
+free -h
+cat /proc/meminfo
+for f in /sys/class/drm/card*/device/mem_info_*; do echo "$f"; cat "$f"; done 2>/dev/null
+sudo dmesg | grep -iE 'drm|asahi|gpu|vram|carveout'
+```
+
+If the “2 GB VRAM” number comes from a different tool or path, paste that output into the Linux
+AI handoff so the probe can be extended.
 
 There is no Linux ARM64 desktop app package in this repository. The host-only path runs in
 browser mode.

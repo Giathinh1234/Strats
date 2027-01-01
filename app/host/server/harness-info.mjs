@@ -34,7 +34,7 @@ export function harnessInfo({ port, state, qwen4, hostOnly = null } = {}) {
     tools: true,
     autoStart: !hostOnlyOn,
     background: true,
-    ...(hostOnlyOn ? { hostOnly: { enabled: true, kind: hostOnly.kind, reason: hostOnly.reason, detail: hostOnly.detail } } : {}),
+    ...(hostOnlyOn ? { hostOnly: { ...hostOnly, enabled: true } } : {}),
     models,
     note: hostOnlyOn
       ? `Host-only mode: ${hostOnly.reason} The MCP endpoint and status tools run, but model loading and inference are disabled. ${hostOnly.detail}`
