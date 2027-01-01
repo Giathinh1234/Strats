@@ -88,7 +88,7 @@ export async function mcpRpc(message, ctx = {}) {
     if (typeof name !== 'string' || !MCP_TOOLS.some(tool => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${String(name ?? '')}`);
     try {
       if (name === 'strats_server_status') {
-        const info = harnessInfo({ port: ctx.port, state: ctx.getState?.() ?? {}, qwen4: (await ctx.qwen4?.()) ?? null });
+        const info = harnessInfo({ port: ctx.port, state: ctx.getState?.() ?? {}, qwen4: (await ctx.qwen4?.()) ?? null, hostOnly: ctx.hostOnly ?? null });
         return rpcOk(id, textResult({
           running: true,
           background: true,
@@ -97,15 +97,20 @@ export async function mcpRpc(message, ctx = {}) {
           apiKeyRequired: info.apiKeyRequired,
           tools: info.tools,
           autoStart: info.autoStart,
+          engine: !info.hostOnly,
+          ...(info.hostOnly ? { hostOnly: true, hostOnlyReason: info.hostOnly.reason, hostOnlyDetail: info.hostOnly.detail } : {}),
           models: info.models.map(m => ({ id: m.id, label: m.label, status: m.status, loaded: m.loaded })),
           note: info.note,
         }));
       }
       if (name === 'strats_list_models') {
-        const info = harnessInfo({ port: ctx.port, state: ctx.getState?.() ?? {}, qwen4: (await ctx.qwen4?.()) ?? null });
+        const info = harnessInfo({ port: ctx.port, state: ctx.getState?.() ?? {}, qwen4: (await ctx.qwen4?.()) ?? null, hostOnly: ctx.hostOnly ?? null });
         return rpcOk(id, textResult(info.models));
       }
       if (name === 'strats_chat') {
+        if (ctx.hostOnly?.enabled) {
+          return rpcOk(id, errorResult(`Host-only mode: ${ctx.hostOnly.reason} ${ctx.hostOnly.detail}`));
+        }
         const messages = args.messages;
         if (!Array.isArray(messages) || !messages.length) return rpcOk(id, errorResult('messages must be a non-empty array of {role, content}.'));
         if (messages.length > 200) return rpcOk(id, errorResult('Too many messages (limit 200).'));

@@ -111,6 +111,7 @@ import { apiPath } from './api-paths.mjs';
 import { findFreePort, listenProblem } from './ports.mjs';
 import { validateChatImages } from './chat-images.mjs';
 import { createTimeSkip, measureFolder, timeskipRevisionMessage, imageTypeOf, forgetTrial } from './timeskip.mjs';
+import { hostOnlyStatus, hostOnlyRefusal, stratsAppDataDir } from './platform-support.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -133,6 +134,11 @@ const HOST = process.env.STRATA_BIND ?? '127.0.0.1';
    Documents\Strata\Workspace (the models folder is next to it, not in it), created on first use, unless STRATA_WORKSPACE names one. */
 const WORKSPACE = defaultWorkspacePath();
 const WORKSPACE_NAME = process.env.STRATA_WORKSPACE ? basename(WORKSPACE) : stratsFolderName();
+/* Linux on Apple Silicon (Asahi): the Node host runs, but there is no engine backend yet, so inference is off. */
+const HOST_ONLY = hostOnlyStatus();
+const HOST_ONLY_MESSAGE = hostOnlyRefusal(HOST_ONLY);
+const HOST_ONLY_INFO = HOST_ONLY.enabled ? { enabled: true, kind: HOST_ONLY.kind, reason: HOST_ONLY.reason, detail: HOST_ONLY.detail } : null;
+const hostOnlyError = (res, message = HOST_ONLY_MESSAGE) => error(res, 503, message, { code: 'host_only' });
 /** True for the app's own install/source folder or anything inside it. */
 const insideApp = path => { const rel = relative(ROOT, resolve(path)); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
 
@@ -151,15 +157,16 @@ const helperRecords = createHelperRecords(chatStore.root);
 const modelProviders = createModelProviders({ directory: store.DATA_DIR, knownThinks: (connection, modelId) => visionProbe.knownThinks(connection, modelId), changed: value => hub.send('providers', withPictureAnswers(value)) });
 const imageModels = createImageModels({ dataDir: store.DATA_DIR, modelsDir: () => store.MODELS_DIR, real: models.REAL, changed: value => hub.send('image-models', value) });
 /* The installed app ships Strata Control (python + strata_control) next to the host; a source checkout has none and keeps its older paths. */
-const CONTROL = findControl();
+const CONTROL = HOST_ONLY.enabled ? null : findControl();
 // The Strats keeps its own components and install configs beside its settings/home
 // (never the shared ~/.local/share/strata folder), unless the caller pinned them.
 if (process.env.STRATA_STRATS === '1') {
-  const base = process.env.STRATA_HOME ? resolve(process.env.STRATA_HOME, '..') : join(homedir(), 'Library', 'Application Support', 'ai.strats.desktop');
+  const base = process.env.STRATA_HOME ? resolve(process.env.STRATA_HOME, '..') : stratsAppDataDir();
   if (!process.env.STRATA_COMPONENTS_DIR) process.env.STRATA_COMPONENTS_DIR = join(base, 'components');
   if (!process.env.STRATA_INSTALL_DIR) process.env.STRATA_INSTALL_DIR = join(base, 'install');
 }
-const control = createControl({ control: CONTROL, log: line => console.log(line) });
+/* In host-only mode no engine manager runs: no Python/engine install, model load or update is attempted. */
+const control = HOST_ONLY.enabled ? null : createControl({ control: CONTROL, log: line => console.log(line) });
 // Files a run as administrator made in Strata's own folders (owner Administrators) are given back to the user at every start; best effort, never blocks.
 if (control && process.platform === 'win32' && !process.env.STRATA_NO_REPAIR_ACCESS) void control.repairAccess().catch(() => {});
 /* Which window shows the page (the app window or, when that cannot run, a browser tab) and what only the app window can do: app-ui.mjs. */
@@ -406,7 +413,8 @@ const backend = await detectBackend({ force: true });
 console.log(`strata host  ·  http://${HOST}:${PORT}`);
 console.log(`hardware     ·  ${boot.accelerator.label} / ${boot.accelerator.backend} / ${boot.cpu.cores} cores / ${Math.round(boot.memory.totalGb)} GB`);
 const printInference = engine => console.log(`inference    ·  ${models.REAL ? inferenceLine({ backend, engine, settled: bundledEngineSettled }) : 'simulated (design iteration) — set STRATA_REAL_ENGINE=1 for a real engine'}`);
-if (models.REAL && control && backend.kind === 'unavailable' && bundledEngineSettled) void control.engine().catch(() => null).then(printInference);
+if (HOST_ONLY.enabled) console.log(`inference    ·  host-only — ${HOST_ONLY.reason} ${HOST_ONLY.detail}`);
+else if (models.REAL && control && backend.kind === 'unavailable' && bundledEngineSettled) void control.engine().catch(() => null).then(printInference);
 else printInference(null);
 console.log(`models dir   ·  ${store.MODELS_DIR}`);
 console.log(`workspace    ·  ${WORKSPACE}`);
@@ -1185,7 +1193,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (path === '/mcp') {
-      return await handleMcpHttp({ req, res, readBody, ctx: { port: PORT, appVersion: appVersionToShow(appVersion(), native.state().version), getState: () => native.state(), qwen4: () => qwen4ModelEntry(), fetcher: fetch, timeoutMs: 600000 } });
+      return await handleMcpHttp({ req, res, readBody, ctx: { port: PORT, appVersion: appVersionToShow(appVersion(), native.state().version), getState: () => native.state(), qwen4: () => qwen4ModelEntry(), fetcher: fetch, timeoutMs: 600000, hostOnly: HOST_ONLY_INFO } });
     }
     if (path.startsWith('/api/')) {
       const modelOperation = !['GET', 'OPTIONS'].includes(method) && /^\/api\/(models|local-models|runtime|image-models|engine|native)(\/|$)/.test(path) && !['/api/runtime/plan', '/api/engine/validate', '/api/local-models/inspect'].includes(path);
@@ -1194,6 +1202,7 @@ const server = http.createServer(async (req, res) => {
       finally { if (modelOperation) modelOperations--; }
     }
     if (path.startsWith('/v1/')) {
+      if (HOST_ONLY.enabled && ['POST', 'PUT', 'PATCH'].includes(method)) return hostOnlyError(res);
       if (storageChanging && method !== 'GET') return error(res, 409, 'Wait for the model folder check to finish.');
       return await openai(req, res, apiPath(path), method, 'app');
     }
@@ -1410,7 +1419,10 @@ async function api(req, res, path, method, url) {
     }
   }
   if(path.startsWith('/api/native')){try{
-  if(path==='/api/native'&&method==='GET'){const force=url.searchParams.get('refresh')==='1';const pending=native.refresh(force);pending.catch(()=>{});const raced=await Promise.race([pending,new Promise(r=>setTimeout(()=>r(null),force?25000:2500))]);return json(res,200,raced??native.state());}
+  if(HOST_ONLY.enabled && method!=='GET')return hostOnlyError(res);
+  if(path==='/api/native'&&method==='GET'){
+    if(HOST_ONLY.enabled)return json(res,200,{...native.state(),available:false,error:HOST_ONLY.reason,hostOnly:HOST_ONLY_INFO});
+    const force=url.searchParams.get('refresh')==='1';const pending=native.refresh(force);pending.catch(()=>{});const raced=await Promise.race([pending,new Promise(r=>setTimeout(()=>r(null),force?25000:2500))]);return json(res,200,raced??native.state());}
   if(path==='/api/native'&&method==='PATCH')return json(res,200,await native.configure(await readBody(req)));
   if(path==='/api/native/ram-reserve'&&method==='GET')return json(res,200,native.ramReserve());
   if(path==='/api/native/ram-reserve'&&method==='POST')return json(res,200,native.saveRamReserve((await readBody(req))?.gib));
@@ -1742,11 +1754,22 @@ async function api(req, res, path, method, url) {
 
   // One place a harness can discover the API, the models and the auto-load contract.
   if (path === '/api/harness' && method === 'GET') {
-    return json(res, 200, harnessInfo({ port: PORT, state: native.state(), qwen4: await qwen4ModelEntry() }));
+    return json(res, 200, harnessInfo({ port: PORT, state: native.state(), qwen4: await qwen4ModelEntry(), hostOnly: HOST_ONLY_INFO }));
   }
 
   // --- Strata Control: what the installed app runs on, and what it will not do ---------------------
   if (path === '/api/control/status' && method === 'GET') {
+    if (HOST_ONLY.enabled) return json(res, 200, {
+      packaged: process.env.STRATA_PACKAGED === '1',
+      control: null,
+      engine: { usable: false, hostOnly: true, backend: 'none', notice: HOST_ONLY.reason },
+      shapeEngines: [],
+      anyUsableEngine: false,
+      engineSetup: false,
+      componentsDir: componentsDirectory(),
+      acquisition: { forbidden: acquisitionForbidden(), env: process.env.STRATA_NO_ACQUIRE ?? null },
+      hostOnly: HOST_ONLY_INFO,
+    });
     const engine = control ? await control.engine().catch(e => ({ usable: false, notice: e.message })) : null;
     // the first start copies the engine that came with the app (about a minute): say so instead of "no engine"
     if (engine && !engine.usable && !bundledEngineSettled) engine.notice = 'The engine that came with the app is being set up. This takes a minute the first time.';
@@ -1889,6 +1912,7 @@ async function api(req, res, path, method, url) {
     return json(res, status, body);
   }
   if ((path === '/api/engines/use' || path === '/api/engines/remove') && method === 'POST') {
+    if (HOST_ONLY.enabled) return hostOnlyError(res);
     const { status, body } = await changeEngine(control, path.endsWith('/use') ? 'use' : 'remove', await readBody(req), { modelsRunning: () => native.state().instances.length > 0 });
     if (status === 200) Promise.resolve(native.refresh?.(true)).catch(() => { /* the next poll reads it */ });
     return json(res, status, body);
@@ -1899,6 +1923,7 @@ async function api(req, res, path, method, url) {
     return json(res, 200, { job: native.state().jobs.filter(j => kinds.includes(j.kind)).slice(-1)[0] ?? null });
   }
   if (path === '/api/engine/from-file' && method === 'POST') {
+    if (HOST_ONLY.enabled) return hostOnlyError(res);
     // The person chose an engine package in the page (the offline path). The bytes come here; Control checks and installs them.
     const name = String(req.headers['x-file-name'] ?? 'engine.tar.gz').replace(/[^A-Za-z0-9._-]/g, '_').slice(-120);
     if (!/\.(tar\.gz|tgz|tar\.xz|zip)$/i.test(name)) return error(res, 400, 'This is not a Strata engine package. Choose the .tar.gz or .zip file from the release page.');
@@ -1913,8 +1938,16 @@ async function api(req, res, path, method, url) {
       throw err;
     }
   }
-  if (path === '/api/updates/check' && method === 'GET' && control?.updateCheck) return json(res, 200, await checkComponentUpdates({ control, appUpdater, appVersion: process.env.STRATA_APP_VERSION || null }));
-  if (path === '/api/updates/check' && method === 'GET') return json(res, 200, await checkUpdates({ appVersion:appVersionToShow(setupState().app.version,native.state().version), engineVersion:native.state().available?(native.state().installed?.engine?.version??null):(await engine.config()).engine.version }));
+  if (path === '/api/updates/check' && method === 'GET') {
+    if (HOST_ONLY.enabled) return json(res, 200, {
+      checkedAt: new Date().toISOString(),
+      hostOnly: HOST_ONLY_INFO,
+      strata: { installedVersion: appVersionToShow(setupState().app.version, native.state().version), status: 'current', canInstall: false, message: 'This host-only server does not install desktop app updates.' },
+      engine: { installedVersion: null, status: 'unavailable', canInstall: false, message: HOST_ONLY.reason },
+    });
+    if (control?.updateCheck) return json(res, 200, await checkComponentUpdates({ control, appUpdater, appVersion: process.env.STRATA_APP_VERSION || null }));
+    return json(res, 200, await checkUpdates({ appVersion:appVersionToShow(setupState().app.version,native.state().version), engineVersion:native.state().available?(native.state().installed?.engine?.version??null):(await engine.config()).engine.version }));
+  }
 
   if (path === '/api/setup/step' && method === 'POST') {
     const body = await readBody(req);
@@ -2010,6 +2043,7 @@ async function api(req, res, path, method, url) {
   if(path==='/api/runtime' && method==='GET')return json(res,200,runtimeState());
   if(path==='/api/runtime/plan' && method==='POST')return json(res,200,runtimeModels.plan(await readBody(req)));
   if(path==='/api/runtime/load' && method==='POST'){
+    if(HOST_ONLY.enabled)return hostOnlyError(res);
     const body=await readBody(req);const checked=await engine.validate({...body.config,variantId:body.variantId});
     if(storageChanging)return error(res,409,'Wait for the model folder check to finish.');
     if(!checked.ok)return error(res,400,checked.issues.filter(i=>i.level==='error').map(i=>i.message).join(' '));
@@ -2032,6 +2066,7 @@ async function api(req, res, path, method, url) {
 
   const modelMatch = /^\/api\/models\/([^/]+)(?:\/(install|cancel|load))?$/.exec(path);
   if (modelMatch) {
+    if (HOST_ONLY.enabled && method === 'POST') return hostOnlyError(res);
     const [, id, action] = modelMatch;
     if (method === 'DELETE') {if(runtimeModels.hasVariant(id))return error(res,409,'Unload every instance of this model before deleting its files.');return json(res, 200, runtimeModels.libraryState(models.remove(id)));}
     if (method === 'POST' && action === 'install') { try { return json(res, 200, runtimeModels.libraryState(await models.install(id))); } catch (err) { return error(res, err.status ?? 500, err.message); } }
@@ -2748,6 +2783,7 @@ async function api(req, res, path, method, url) {
 
   // --- chat ---------------------------------------------------------------
   if ((path === '/api/chat/stream' || path === '/api/plan/start-goal') && method === 'POST') {
+    if (HOST_ONLY.enabled) return hostOnlyError(res);
     const body = await readBody(req,12*1024*1024);
     if (path === '/api/plan/start-goal') { body.message = '/plan start'; if (typeof body.planId !== 'string') return error(res, 400, 'planId is required'); }
     let images;try{const named=Array.isArray(body.imageIds)&&body.imageIds.length?uploads.dataUrls(typeof body.sessionId==='string'?body.sessionId:'',body.imageIds):[];images=validateChatImages([...(Array.isArray(body.images)?body.images:[]),...named]);}catch(e){return error(res,400,e.message);}

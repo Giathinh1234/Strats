@@ -16,6 +16,7 @@ export interface HarnessInfo {
   tools: boolean;
   autoStart: boolean;
   background?: boolean;
+  hostOnly?: { enabled: boolean; kind?: string; reason?: string; detail?: string };
   models: HarnessModel[];
   note?: string;
 }

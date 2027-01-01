@@ -1,8 +1,9 @@
 import { nativeModelEntries } from './native-models.mjs';
 
 /** What a harness needs to use this app's OpenAI-compatible API without knowing the UI. */
-export function harnessInfo({ port, state, qwen4 } = {}) {
-  const rows = nativeModelEntries(state?.instances, state?.installed?.models);
+export function harnessInfo({ port, state, qwen4, hostOnly = null } = {}) {
+  const hostOnlyOn = hostOnly?.enabled === true;
+  const rows = hostOnlyOn ? [] : nativeModelEntries(state?.instances, state?.installed?.models);
   const models = rows
     .filter(row => !row.alias_of)
     .map(row => ({
@@ -13,7 +14,7 @@ export function harnessInfo({ port, state, qwen4 } = {}) {
       installed: true,
       context: row.meta?.n_ctx ?? row.context_length ?? null,
     }));
-  if (qwen4) {
+  if (qwen4 && !hostOnlyOn) {
     const row = {
       id: qwen4.id,
       label: qwen4.meta?.label ?? qwen4.id,
@@ -31,9 +32,12 @@ export function harnessInfo({ port, state, qwen4 } = {}) {
     mcpUrl: `http://127.0.0.1:${port}/mcp`,
     apiKeyRequired: false,
     tools: true,
-    autoStart: true,
+    autoStart: !hostOnlyOn,
     background: true,
+    ...(hostOnlyOn ? { hostOnly: { enabled: true, kind: hostOnly.kind, reason: hostOnly.reason, detail: hostOnly.detail } } : {}),
     models,
-    note: 'Send OpenAI-style chat completions to baseUrl, or connect an MCP client to mcpUrl. It runs in the app background without loading a model until a request names one; tool definitions are forwarded.',
+    note: hostOnlyOn
+      ? `Host-only mode: ${hostOnly.reason} The MCP endpoint and status tools run, but model loading and inference are disabled. ${hostOnly.detail}`
+      : 'Send OpenAI-style chat completions to baseUrl, or connect an MCP client to mcpUrl. It runs in the app background without loading a model until a request names one; tool definitions are forwarded.',
   };
 }

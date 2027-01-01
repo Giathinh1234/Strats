@@ -10,6 +10,7 @@
     "dev:host": "node server/index.mjs",
     "build": "vite build",
     "serve": "node server/index.mjs --dist dist",
+    "host": "node start-host.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
       "shot": "node scripts/shoot.mjs",

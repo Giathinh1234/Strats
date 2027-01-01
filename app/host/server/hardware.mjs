@@ -13,6 +13,7 @@ import { MODELS_DIR, diskFreeGb, diskTotalGb } from './store.mjs';
 import { probe, round } from './util.mjs';
 import { utf8Script } from './powershell-utf8.mjs';
 import { DX_ADAPTERS_SCRIPT, parseDxAdapters, windowsOtherGpus } from './windows-gpu.mjs';
+import { hostOnlyStatus } from './platform-support.mjs';
 
 let cached = null;
 let cachedAt = 0;
@@ -53,7 +54,10 @@ export async function detect({ force = false } = {}) {
 
   const cpu = await detectCpu(platform);
   const gpus = forced?.gpus ?? await detectGpus(platform, totalGb);
-  const accelerator = pickAccelerator(gpus, cpu, totalGb);
+  const hostOnly = hostOnlyStatus({ platform, arch });
+  const accelerator = hostOnly.enabled
+    ? { backend: 'none', label: 'Host-only (no inference engine for Apple Silicon Linux)', usableVramGb: 0, unified: true }
+    : pickAccelerator(gpus, cpu, totalGb);
 
   const hw = {
     probedAt: new Date().toISOString(),
@@ -80,6 +84,7 @@ export async function detect({ force = false } = {}) {
     },
     gpus,
     accelerator,
+    ...(hostOnly.enabled ? { hostOnly: { enabled: true, kind: hostOnly.kind, reason: hostOnly.reason, detail: hostOnly.detail } } : {}),
     checks: [],
     verdict: { ok: true, headline: '', detail: '' },
     recommendedVariantId: '',
@@ -224,6 +229,15 @@ function buildChecks(hw) {
   const checks = [];
   const accel = hw.accelerator;
 
+  if (hw.hostOnly?.enabled) {
+    checks.push({
+      id: 'gpu',
+      label: 'Inference engine',
+      state: 'fail',
+      detail: hw.hostOnly.reason,
+      value: 'Host-only mode',
+    });
+  } else {
   checks.push(
     accel.backend === 'cpu'
       ? {
@@ -241,6 +255,7 @@ function buildChecks(hw) {
           value: `${accel.label} · ${accel.backend}`,
         },
   );
+  }
 
   const total = hw.memory.totalGb;
   checks.push(
@@ -273,6 +288,14 @@ function buildChecks(hw) {
 }
 
 function buildVerdict(hw) {
+  if (hw.hostOnly?.enabled) {
+    return {
+      ok: false,
+      hostOnly: true,
+      headline: 'Host-only mode: no inference engine for Apple Silicon Linux (Asahi) yet.',
+      detail: hw.hostOnly.detail,
+    };
+  }
   const failed = hw.checks.filter((c) => c.state === 'fail');
   const warned = hw.checks.filter((c) => c.state === 'warn');
   if (failed.length) {

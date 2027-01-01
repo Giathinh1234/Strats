@@ -46,6 +46,7 @@ export function ServerScreen() {
   const modelCount = info?.models.length ?? 0;
   const loadedCount = info?.models.filter((model) => model.loaded).length ?? 0;
   const defaultModel = info?.models.find((model) => model.loaded)?.id ?? info?.models[0]?.id ?? 'q2_0';
+  const hostOnly = info?.hostOnly?.enabled === true;
 
   return (
     <div className="screen server">
@@ -53,11 +54,25 @@ export function ServerScreen() {
         <div className="hero__text">
           <span className="eyebrow">Local API</span>
           <h1>One lightweight server, running in the background.</h1>
-          <p>The Strats host serves OpenAI-compatible chat and an MCP endpoint from the app's own background process. No model is loaded until a client calls one.</p>
+          <p>{hostOnly
+            ? 'The web host and MCP endpoint are running in host-only mode. Model loading and inference are disabled until an engine backend exists for this system.'
+            : "The Strats host serves OpenAI-compatible chat and an MCP endpoint from the app's own background process. No model is loaded until a client calls one."}</p>
         </div>
       </header>
 
       <div className="settings-grid">
+        {hostOnly ? (
+          <Card className="storage-card">
+            <CardHead
+              title="Host-only mode"
+              hint={info?.hostOnly?.kind === 'asahi-linux' ? 'Apple Silicon Linux (Asahi)' : info?.hostOnly?.kind}
+              icon={<Icon name="layers" size={18} />}
+              action={<Badge tone="warn" dot>inference off</Badge>}
+            />
+            <p className="fine"><strong>{info?.hostOnly?.reason}</strong></p>
+            <p className="fine">{info?.hostOnly?.detail}</p>
+          </Card>
+        ) : null}
         <Card className="storage-card">
           <CardHead
             title="Server"
@@ -76,8 +91,10 @@ export function ServerScreen() {
               <p className="fine"><strong>MCP endpoint:</strong> {info.mcpUrl}</p>
               <p className="fine">{info.note}</p>
               <div className="row-actions">
-                <Badge tone={info.autoStart ? 'accent' : 'muted'}>auto-load on call</Badge>
-                <Badge tone={info.tools ? 'accent' : 'muted'}>tools forwarded</Badge>
+                {hostOnly
+                  ? <Badge tone="warn">inference disabled</Badge>
+                  : <Badge tone={info.autoStart ? 'accent' : 'muted'}>auto-load on call</Badge>}
+                <Badge tone={hostOnly ? 'muted' : info.tools ? 'accent' : 'muted'}>{hostOnly ? 'MCP status tools' : 'tools forwarded'}</Badge>
                 <Badge tone="neutral">{info.apiKeyRequired ? 'API key required' : 'no API key on localhost'}</Badge>
               </div>
             </>
@@ -92,7 +109,7 @@ export function ServerScreen() {
         <Card>
           <CardHead
             title="Models"
-            hint="Called models load automatically"
+            hint={hostOnly ? 'Inference is disabled on this system' : 'Called models load automatically'}
             icon={<Icon name="models" size={18} />}
             action={<Badge tone="neutral">{loadedCount} loaded · {modelCount} available</Badge>}
           />
@@ -114,7 +131,9 @@ export function ServerScreen() {
               ))}
             </div>
           ) : (
-            <p className="fine">No installed models are listed yet. Prepare one on the Models tab first.</p>
+            <p className="fine">{hostOnly
+              ? 'No models can be listed or loaded while the host is in host-only mode.'
+              : 'No installed models are listed yet. Prepare one on the Models tab first.'}</p>
           )}
         </Card>
 
@@ -128,7 +147,9 @@ mcp_servers:
   strats:
     url: ${info?.mcpUrl ?? 'http://127.0.0.1:47837/mcp'}
     enabled: true`}</pre>
-          <p className="fine">Hermes uses The Strats as its model server and calls its tools over MCP.</p>
+          <p className="fine">{hostOnly
+            ? 'Hermes can connect to the MCP endpoint now; model calls will stay unavailable until an inference engine exists for this system.'
+            : 'Hermes uses The Strats as its model server and calls its tools over MCP.'}</p>
           <div className="row-actions">
             <Button variant="secondary" icon="copy" disabled={!info} onClick={() => void copy('Hermes config', `model:\n  base_url: ${info?.baseUrl}\n  default: ${defaultModel}\n  provider: custom\nmcp_servers:\n  strats:\n    url: ${info?.mcpUrl}\n    enabled: true`)}>Copy Hermes snippet</Button>
           </div>
@@ -136,7 +157,9 @@ mcp_servers:
 
         <Card>
           <CardHead title="Other clients" hint="OpenAI-compatible tools" icon={<Icon name="external" size={18} />} />
-          <p className="fine">Point any OpenAI-compatible client at <strong>{info?.baseUrl ?? 'http://127.0.0.1:47837/v1'}</strong> with model <strong>{defaultModel}</strong>. Tool definitions are forwarded to the engine.</p>
+          <p className="fine">{hostOnly
+            ? 'OpenAI-compatible clients can reach the API address, but chat requests are refused with a host-only message until an engine backend exists.'
+            : <>Point any OpenAI-compatible client at <strong>{info?.baseUrl ?? 'http://127.0.0.1:47837/v1'}</strong> with model <strong>{defaultModel}</strong>. Tool definitions are forwarded to the engine.</>}</p>
           <pre className="fine" style={{ whiteSpace: 'pre-wrap', overflowX: 'auto' }}>{`curl ${info?.baseUrl ?? 'http://127.0.0.1:47837/v1'}/models
 curl ${info?.baseUrl ?? 'http://127.0.0.1:47837/v1'}/chat/completions \\
   -H 'content-type: application/json' \\

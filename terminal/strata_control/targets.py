@@ -48,6 +48,66 @@ def sycl_platforms(shipped: bool | None = None) -> tuple[str, ...]:
 BACKEND_MATRIX["sycl"] = sycl_platforms()
 
 
+#: Device-tree files Linux exposes on Apple Silicon (Asahi Linux and other Apple device-tree kernels).
+APPLE_LINUX_FILES = (
+    "/proc/device-tree/compatible",
+    "/sys/firmware/devicetree/base/compatible",
+    "/proc/device-tree/model",
+    "/sys/firmware/devicetree/base/model",
+)
+APPLE_LINUX_MARKERS = ("apple,", "asahi", "apple m")
+
+#: Why setup cannot install an engine on Linux running on Apple Silicon; the host-only web server is the way to run it.
+HOST_ONLY_REASON = (
+    "Asahi Linux (Linux on Apple Silicon) has no Strata inference engine yet: the Metal engine runs only on macOS, "
+    "and the Linux ARM64 engine package is for NVIDIA DGX Spark (GB10). The Strata web host, Server tab and MCP "
+    "endpoint can run host-only (see docs/ASAHI_LINUX.md); model loading and inference are disabled."
+)
+
+
+def _read_small_text(path: str, limit: int = 8192) -> str:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(limit).decode("utf-8", "ignore").replace("\x00", " ")
+    except OSError:
+        return ""
+
+
+def apple_silicon_linux(*, system: str | None = None, machine: str | None = None, read=None) -> bool:
+    """Whether this is Linux on Apple Silicon (Asahi): Linux + arm64 + an Apple device-tree / CPU marker.
+
+    Pure apart from reading those small files. A generic Linux arm64 machine (DGX Spark) stays a CUDA platform; this
+    check only identifies the Apple GPU machines that have no engine backend, so setup can refuse clearly instead of
+    trying the NVIDIA Spark package.
+    """
+    sys_name = sysinfo.system() if system is None else system
+    if sys_name != "Linux":
+        return False
+    arch = (sysinfo.machine() if machine is None else machine).lower()
+    if arch not in ("arm64", "aarch64"):
+        return False
+    reader = read or _read_small_text
+    for path in APPLE_LINUX_FILES:
+        try:
+            text = str(reader(path) or "").lower()
+        except Exception:                              # noqa: BLE001 - an absent or unreadable file is simply no marker
+            text = ""
+        if any(marker in text for marker in APPLE_LINUX_MARKERS):
+            return True
+    try:
+        cpu = str(reader("/proc/cpuinfo") or "")
+    except Exception:                                  # noqa: BLE001
+        cpu = ""
+    return bool(cpu and (("hardware" in cpu.lower() and "apple" in cpu.lower())
+                         or ("model" in cpu.lower() and "apple" in cpu.lower())
+                         or ("apple m" in cpu.lower())))
+
+
+def host_only_reason() -> str | None:
+    """The plain refusal for setup on Asahi Linux, or None on systems that may have an engine."""
+    return HOST_ONLY_REASON if apple_silicon_linux() else None
+
+
 def host_platform() -> str:
     """This machine as an `os-arch` key, matching `BACKEND_MATRIX`."""
     # sysinfo, not platform: on Windows `platform.system()` and `.machine()` query WMI with no timeout, and a stuck winmgmt
