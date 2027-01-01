@@ -12,7 +12,9 @@ claimed for Apple Silicon Linux.
 
 This page describes source setup. No Linux machine was available when this was written, so
 the steps below have **not** been live-tested on Asahi Linux; the shared host logic and the
-refusal paths are covered by tests on a Mac.
+refusal paths are covered by tests on a Mac. For an AI or developer picking up the work on
+Linux, see [LINUX_AI_HANDOFF.md](LINUX_AI_HANDOFF.md) for git state, tests, architecture and
+the measured engine limits.
 
 ## What works
 
