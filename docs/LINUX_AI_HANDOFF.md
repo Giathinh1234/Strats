@@ -32,9 +32,10 @@ on real Asahi Linux hardware yet; check every Linux-only assumption before trust
   `git log --oneline -20` for the exact current HEAD):
   1. `2863a50ac` adds the read-only Hy4 IQ2_XXS generated-table CTest guard and documents
      `-DSTRATA_BUILD_HY4_FLASH_METAL=ON` as experimental/non-default.
-  2. `dd71526e3` adds `engine/metal/src/engine/hardware_profile.h`: a pure, tested Apple
-     chip/RAM profile table. The `apple-small-16gb-v1` profile covers M1–M5 16 GB, keeps the
-     1024 prompt default, caps adaptive prompt chunks at 2048, and feeds the existing IO/prefetch
+  2. `dd71526e3` plus the follow-up identity refinement add
+     `engine/metal/src/engine/hardware_profile.h`: a pure, tested Apple chip/RAM profile table.
+     Base M5/16 uses `apple-m5-16gb-v1`; M1–M4/16 use `apple-small-16gb-v1`. Both keep the 1024
+     prompt default, cap adaptive prompt chunks at 2048, and feed the existing IO/prefetch
      defaults. Explicit `STRATA_METAL_*` variables still override it.
   3. `1853a249c` makes the Asahi warning immediate in `start-host.mjs` and blocks
      `strata launch` engine starts/plans while leaving status/list/stop/key commands usable.

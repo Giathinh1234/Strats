@@ -22,13 +22,22 @@ int main() {
     for (int g = 1; g <= 5; ++g) {
         const std::string name = "Apple M" + std::to_string(g);
         const HardwareProfile p = hardware_profile_for(name, gb16, 10);
+        const char* expected_id = g == 5 ? "apple-m5-16gb-v1" : "apple-small-16gb-v1";
         expect(p.chip_generation == g, name + ": generation parsed");
-        expect(std::string(p.id) == "apple-small-16gb-v1", name + " 16 GB uses the small formula");
+        expect(std::string(p.id) == expected_id, name + " 16 GB uses the versioned base formula");
         expect(p.prompt_chunk_default == 1024, name + " 16 GB keeps the 1024 prompt default");
         expect(p.prompt_chunk_max == 2048, name + " 16 GB caps adaptive prompt chunks at 2048");
         expect(p.prompt_prefetch_all_min == 97, name + " keeps the measured prefetch threshold");
         expect(p.io_threads == 6, name + " keeps six IO threads");
     }
+
+    const HardwareProfile m5pro16 = hardware_profile_for("Apple M5 Pro", gb16, 12);
+    expect(m5pro16.chip_generation == 5, "M5 Pro generation parsed");
+    expect(std::string(m5pro16.id) == "apple-small-16gb-v1", "M5 Pro suffix does not take the base M5 id");
+
+    const HardwareProfile future = hardware_profile_for("Apple M10", gb16, 20);
+    expect(future.chip_generation == 10, "multi-digit chip generation parses as 10, not M1");
+    expect(std::string(future.id) == "apple-small-16gb-v1", "future M10 small Mac uses the shared small formula");
 
     const HardwareProfile m5max = hardware_profile_for("Apple M5 Max", gb128, 18);
     expect(m5max.chip_generation == 5, "M5 Max generation parsed");

@@ -11,6 +11,7 @@
 // still override profile defaults at their call sites.
 #pragma once
 
+#include <cctype>
 #include <cstdint>
 #include <string>
 
@@ -33,12 +34,45 @@ struct HardwareProfile {
     const char* note = "legacy Metal formula";
 };
 
-inline int apple_chip_generation(const std::string& device) {
-    for (int g = 1; g <= 9; ++g) {
-        const std::string token = "M" + std::to_string(g);
-        if (device.find(token) != std::string::npos) return g;
+struct AppleChipInfo {
+    int generation = 0;
+    bool pro = false;
+    bool max = false;
+    bool ultra = false;
+
+    bool base_model() const { return generation > 0 && !pro && !max && !ultra; }
+};
+
+inline AppleChipInfo apple_chip_info(const std::string& device) {
+    AppleChipInfo chip;
+    const std::string token = "Apple M";
+    size_t pos = device.find(token);
+    if (pos == std::string::npos) {
+        // Some call sites may pass only the brand suffix ("M5 Pro").
+        pos = device.find("M");
+        if (pos == std::string::npos || (pos > 0 && std::isdigit(static_cast<unsigned char>(device[pos - 1])))) return chip;
+    } else {
+        pos += token.size() - 1;  // points at 'M'
     }
-    return 0;
+    size_t digit = pos + 1;
+    int generation = 0;
+    bool saw_digit = false;
+    while (digit < device.size() && device[digit] >= '0' && device[digit] <= '9') {
+        generation = generation * 10 + (device[digit] - '0');
+        ++digit;
+        saw_digit = true;
+    }
+    if (!saw_digit || generation <= 0) return chip;
+    chip.generation = generation;
+    const std::string suffix = device.substr(digit);
+    chip.pro = suffix.find("Pro") != std::string::npos;
+    chip.max = suffix.find("Max") != std::string::npos;
+    chip.ultra = suffix.find("Ultra") != std::string::npos;
+    return chip;
+}
+
+inline int apple_chip_generation(const std::string& device) {
+    return apple_chip_info(device).generation;
 }
 
 inline bool small_apple_memory(uint64_t bytes) {
@@ -49,16 +83,19 @@ inline bool small_apple_memory(uint64_t bytes) {
 
 inline HardwareProfile hardware_profile_for(const std::string& device, uint64_t memory_bytes, int cpu_count = 0) {
     (void) cpu_count;  // reserved for future efficiency-core formulas; RAM/device name are enough today
-    const int generation = apple_chip_generation(device);
-    if (generation > 0 && small_apple_memory(memory_bytes)) {
+    const AppleChipInfo chip = apple_chip_info(device);
+    if (chip.generation > 0 && small_apple_memory(memory_bytes)) {
         // The 16 GB Apple Silicon formula:
         // - keep the safe 1024-row prompt default (larger scratch is adaptive only when it fits);
         // - cap adaptive chunks at 2048 because 3072/4096 scratch cannot coexist with the model,
         //   KV, drafter and macOS on this class;
         // - keep the measured short-prompt prefetch threshold and six IO threads.
+        // Base M5/16 gets its own stable id because it is the machine this branch was measured on;
+        // M1–M4 share the same conservative values. Pro/Max/Ultra suffixes never take the base row.
+        const bool exact_m5_base = chip.generation == 5 && chip.base_model();
         return HardwareProfile{
-            "apple-small-16gb-v1",
-            generation,
+            exact_m5_base ? "apple-m5-16gb-v1" : "apple-small-16gb-v1",
+            chip.generation,
             memory_bytes,
             1024,
             2048,
@@ -70,11 +107,11 @@ inline HardwareProfile hardware_profile_for(const std::string& device, uint64_t 
     }
 
     // Larger Apple Silicon and unknown Metal devices keep the historical formula. In particular,
-    // M5 Max/Ultra machines must not inherit the 16 GB cap.
+    // M5 Pro/Max/Ultra machines must not inherit the 16 GB cap.
     HardwareProfile p;
-    p.chip_generation = generation;
+    p.chip_generation = chip.generation;
     p.memory_bytes = memory_bytes;
-    if (generation > 0) p.id = "apple-silicon-v1";
+    if (chip.generation > 0) p.id = "apple-silicon-v1";
     return p;
 }
 
