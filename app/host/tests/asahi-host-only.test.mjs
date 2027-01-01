@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appleSiliconLinux, hostOnlyStatus, hostOnlyRefusal, stratsAppDataDir } from '../server/platform-support.mjs';
+import { appleSiliconLinux, hostOnlyStatus, hostOnlyRefusal, hostOnlyBannerLines, stratsAppDataDir } from '../server/platform-support.mjs';
 import { detect, invalidate } from '../server/hardware.mjs';
 import { harnessInfo } from '../server/harness-info.mjs';
 import { ROOMY_HOST } from './helpers/hardware.mjs';
@@ -37,6 +37,19 @@ test('hostOnlyStatus names the missing engine and hostOnlyRefusal is its message
   assert.equal(on.backend, 'none');
   assert.match(on.reason, /No inference engine/);
   assert.match(hostOnlyRefusal(on), /No inference engine/);
+});
+
+test('the early launcher banner explicitly rules out a RAM-to-VRAM switch', () => {
+  const off = hostOnlyBannerLines({ enabled: false });
+  assert.deepEqual(off, []);
+  const on = hostOnlyBannerLines({
+    enabled: true,
+    reason: 'No inference engine for Apple Silicon Linux (Asahi) yet.',
+    detail: 'Metal is macOS only.',
+  }).join('\n');
+  assert.match(on, /HOST-ONLY/);
+  assert.match(on, /no RAM-to-VRAM switch/);
+  assert.match(on, /Metal is macOS only/);
 });
 
 test('The Strats data folder follows the platform (macOS Library, Linux XDG, Windows LocalAppData)', () => {

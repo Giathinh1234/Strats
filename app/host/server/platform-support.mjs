@@ -61,3 +61,16 @@ export function hostOnlyRefusal(hostOnly = hostOnlyStatus()) {
   if (!hostOnly?.enabled) return null;
   return `${hostOnly.reason} ${hostOnly.detail}`;
 }
+
+/** Short startup banner lines for launchers that start before the HTTP server is ready. */
+export function hostOnlyBannerLines(hostOnly = hostOnlyStatus()) {
+  if (!hostOnly?.enabled) return [];
+  return [
+    'The Strats is starting in HOST-ONLY mode on Apple Silicon Linux (Asahi).',
+    `  ${hostOnly.reason}`,
+    `  ${hostOnly.detail}`,
+    '  There is no RAM-to-VRAM switch here: Linux does not provide the Metal engine backend.',
+    '  The web UI, Server tab and MCP endpoint still start; model load, chat and fine-tune return 503.',
+    '  See docs/ASAHI_LINUX.md and docs/LINUX_AI_HANDOFF.md.',
+  ];
+}

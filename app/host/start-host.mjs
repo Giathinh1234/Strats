@@ -9,9 +9,17 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hostOnlyBannerLines } from './server/platform-support.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, 'dist');
+const earlyBanner = hostOnlyBannerLines();
+
+if (earlyBanner.length) {
+  console.warn('');
+  for (const line of earlyBanner) console.warn(line);
+  console.warn('');
+}
 
 process.env.STRATA_STRATS ??= '1';
 process.env.STRATA_PORT ??= '47837';                 // The Strats' own port; upstream Strata uses 47831

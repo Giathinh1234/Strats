@@ -108,6 +108,22 @@ def host_only_reason() -> str | None:
     return HOST_ONLY_REASON if apple_silicon_linux() else None
 
 
+# `strata launch` sub-actions that only read or manage local launch state. They stay usable on a
+# host-only machine; actually starting/planning an engine is refused by host_only_launch_reason().
+HOST_ONLY_LAUNCH_SAFE_FLAGS = ("status", "list_presets", "delete_preset", "stop", "show_key")
+
+
+def host_only_launch_reason(flags: dict | None = None) -> str | None:
+    """Refuse an engine launch on Asahi Linux, but allow status/list/stop/key management commands."""
+    reason = host_only_reason()
+    if not reason:
+        return None
+    flags = flags or {}
+    if any(bool(flags.get(name)) for name in HOST_ONLY_LAUNCH_SAFE_FLAGS):
+        return None
+    return reason
+
+
 def host_platform() -> str:
     """This machine as an `os-arch` key, matching `BACKEND_MATRIX`."""
     # sysinfo, not platform: on Windows `platform.system()` and `.machine()` query WMI with no timeout, and a stuck winmgmt

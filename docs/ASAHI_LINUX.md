@@ -47,8 +47,10 @@ These routes return HTTP 503 with `{"error": "...", "code": "host_only"}`:
 not offer the upstream desktop app. No engine component is downloaded or installed.
 
 `terminal/setup.py` (and the Terminal's `strata install` path that calls it) stops on Asahi
-Linux with exit code 2 and a plain message naming this page. Generic `linux-aarch64` systems
-such as the NVIDIA DGX Spark keep their CUDA support unchanged.
+Linux with exit code 2 and a plain message naming this page. `strata launch` also refuses an
+engine start or launch plan with the same message; `strata launch --status`, `--list-presets`,
+`--stop`, `--delete-preset` and `--show-key` still work. Generic `linux-aarch64` systems such as
+the NVIDIA DGX Spark keep their CUDA support unchanged.
 
 ## Build and run from a source checkout
 
@@ -63,11 +65,16 @@ npm ci
 npm run host
 ```
 
-`npm run host` runs `start-host.mjs`. It sets `STRATA_STRATS=1`, `STRATA_PORT=47837`,
-`STRATA_BIND=127.0.0.1` and `STRATA_UI_MODE=browser` when those are not already set, then
-starts `server/index.mjs` with `--dist dist`. Open `http://127.0.0.1:47837/` in a browser on
-the same machine. To bind another address or port, set `STRATA_BIND` or `STRATA_PORT` before
-starting; keep the default loopback binding unless you have a reason to expose it.
+`npm run host` runs `start-host.mjs`. It prints the Asahi host-only warning before the server
+starts, sets `STRATA_STRATS=1`, `STRATA_PORT=47837`, `STRATA_BIND=127.0.0.1` and
+`STRATA_UI_MODE=browser` when those are not already set, then starts `server/index.mjs` with
+`--dist dist`. Open `http://127.0.0.1:47837/` in a browser on the same machine. To bind another
+address or port, set `STRATA_BIND` or `STRATA_PORT` before starting; keep the default loopback
+binding unless you have a reason to expose it.
+
+The warning is not a RAM-to-VRAM switch. Unified memory removes CPU/GPU copies on macOS, but
+Linux/Asahi still lacks the Apple GPU engine backend, and a model larger than RAM cannot become
+fully resident merely by calling memory “VRAM”.
 
 There is no Linux ARM64 desktop app package in this repository. The host-only path runs in
 browser mode.

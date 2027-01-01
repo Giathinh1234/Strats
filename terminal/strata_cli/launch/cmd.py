@@ -1051,6 +1051,11 @@ def run_launch(a: argparse.Namespace) -> int:
             print(f"strata: {text}", file=sys.stderr)
         return code
 
+    from strata_control import targets as _host_targets
+    _host_only = _host_targets.host_only_launch_reason(vars(a))
+    if _host_only:
+        return fail(_host_only, 2)
+
     try:
         if a.list_presets:
             items = store.list_presets()

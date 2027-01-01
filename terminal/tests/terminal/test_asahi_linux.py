@@ -43,6 +43,11 @@ class AsahiDetection(unittest.TestCase):
             self.assertIn("Asahi Linux", targets.host_only_reason() or "")
         with mock.patch.object(targets, "apple_silicon_linux", return_value=False):
             self.assertIsNone(targets.host_only_reason())
+            self.assertIsNone(targets.host_only_launch_reason({"plan": True}))
+        with mock.patch.object(targets, "apple_silicon_linux", return_value=True):
+            self.assertIn("no Strata inference engine", targets.host_only_launch_reason({"plan": True}) or "")
+            self.assertIsNone(targets.host_only_launch_reason({"status": True}))
+            self.assertIsNone(targets.host_only_launch_reason({"list_presets": True}))
         self.assertTrue(targets.backend_supported("cuda", "linux-aarch64")[0])
         self.assertFalse(targets.backend_supported("metal", "linux-aarch64")[0])
         self.assertFalse(targets.backend_supported("cpu", "linux-aarch64")[0])
