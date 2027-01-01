@@ -36,7 +36,9 @@ Intel engines are unchanged.
   confirming that the engine then compiles none of those kernels. (On macOS 14 only a source build starts.)
 - **For a source build only:** Command Line Tools (`xcode-select --install`).
 - **Enough unified memory for the pack.** The GPU maps the model's main file and keeps it in memory while the model runs. Metal
-  lets one program keep about 3/4 of the memory resident (107.5 GB of 128 GB on the M5 Max).
+  lets one program keep about 3/4 of the memory resident (107.5 GB of 128 GB on the M5 Max). Unified memory is shared CPU/GPU
+  memory, not extra VRAM: a 37.6 GB pack on a 16 GB Mac still cannot be fully resident alongside macOS, the KV cache, prompt
+  scratch and the drafter, so expert streaming remains necessary.
 
 | Pack | The file the GPU maps | Needs about (with prompt buffers, KV, draft layer) | Recommended from |
 | --- | --- | --- | --- |
@@ -77,9 +79,11 @@ rule.
 - Setup skips the MTP draft layer on such a Mac. DFlash2 is still available for compatible packs. If neither drafter is
   available, the model generates one token per step. A streaming Mac with 96 GB or more keeps the MTP layer and writes `--spec 3`.
 - Prompts stream in chunks of 4096 on a streaming Mac with 96 GB or more, and 1024 on a smaller one. On a smaller streaming
-  Mac the engine raises the chunk to the largest of 4096, 3072, 2048 or 1536 whose buffers fit in the arena without taking a
-  layer's slots; the QSA score scratch is tiled over 256 query rows, so a 2048 chunk needs about 2.06 GB of buffers. On a
-  16 GB M5 with a 3.0 GB planned arena this chose 2048 without an environment change. `STRATA_METAL_PROMPT_CHUNK=N` sets it.
+  Mac the engine raises the chunk to the largest fitting candidate whose buffers fit in the arena without taking a layer's
+  slots; the QSA score scratch is tiled over 256 query rows, so a 2048 chunk needs about 2.06 GB of buffers. The versioned
+  `apple-small-16gb-v1` hardware profile (Apple M1–M5 with 16 GB) keeps the 1024 default and caps adaptive candidates at
+  2048; larger Macs keep the 4096 candidate list. On a 16 GB M5 with a 3.0 GB planned arena this chose 2048 without an
+  environment change. `STRATA_METAL_PROMPT_CHUNK=N` sets it and overrides the profile.
 - Short streaming prompts (fewer than `STRATA_METAL_PROMPT_PREFETCH_ALL_MIN` rows, default 97) fetch only the experts they
   route to instead of prefetching every expert of the next layer. Measured on a 16 GB M5, a 64-token prompt took 8.5 s
   instead of 9.5 s; `=0` restores prefetching the whole next layer.

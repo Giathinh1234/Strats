@@ -17,6 +17,7 @@
 #include "resource_path.h"
 #include "ref_quant.h"
 #include "arena_budget.h"
+#include "hardware_profile.h"
 #include "prompt_v6_types.h"
 #include "ple_conv_kw.h"
 #include "stream.h"
@@ -4164,7 +4165,10 @@ bool Window::prompt_gemm_init(std::string& err) {
     uint64_t phys = 0;
     size_t plen = sizeof phys;
     sysctlbyname("hw.memsize", &phys, &plen, nullptr, 0);
-    const int stream_chunk = phys >= (96ull << 30) ? 4096 : 1024;
+    const HardwareProfile hw = hardware_profile_for(cx_->device_name(), phys);
+    const int legacy_stream_chunk = phys >= (96ull << 30) ? 4096 : 1024;
+    const int profile_stream_chunk = hw.prompt_chunk_default > 0 ? hw.prompt_chunk_default : legacy_stream_chunk;
+    const int stream_chunk = profile_stream_chunk;
     const int default_chunk = std::max(64, ec ? std::atoi(ec) : (stream_ ? stream_chunk : 2048)) / 64 * 64;
     int C = default_chunk;
     auto pg = std::make_unique<PromptGemm>();
@@ -4249,7 +4253,7 @@ bool Window::prompt_gemm_init(std::string& err) {
     if (!ec && stream_ && st_ && st_->ready()) {
         static const int cands[] = {4096, 3072, 2048, 1536};
         for (int cand : cands) {
-            if (cand <= C) continue;
+            if (cand <= C || cand > hw.prompt_chunk_max) continue;
             set_shape(cand);
             need = 0;
             make();
@@ -4267,8 +4271,8 @@ bool Window::prompt_gemm_init(std::string& err) {
     make();
     pg_ = pg.release();
     pg_auto_release_ = stream_ && !mtp_on_ && st_ && st_->ready() && st_->region_is_standalone();
-    std::fprintf(stderr, "strata metal: prompts on the matrix units in chunks of %d (experts %s, QSA %s, matmul2d layout %s; "
-                         "%.2f GB of buffers%s)\n", C, p.gu_v3 ? "v3" : "v2", p.flash ? "flash" : "v1", p.k4 ? "K4" : "other",
+    std::fprintf(stderr, "strata metal: prompts on the matrix units in chunks of %d (profile %s, experts %s, QSA %s, matmul2d layout %s; "
+                         "%.2f GB of buffers%s)\n", C, hw.id, p.gu_v3 ? "v3" : "v2", p.flash ? "flash" : "v1", p.k4 ? "K4" : "other",
                  need / 1e9, stream_ ? (pg_auto_release_ ? ", released between prompts" : ", in the expert arena while a prompt runs") : "");
     (void) err;
     return true;

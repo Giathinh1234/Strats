@@ -122,6 +122,10 @@ foreach(src ${STRATA_METAL_TESTS})
   if(t STREQUAL "arena_budget_test")
     add_test(NAME arena_budget COMMAND arena_budget_test)
   endif()
+  # hardware_profile_test: chip/RAM formula selection; plain arithmetic, no device
+  if(t STREQUAL "hardware_profile_test")
+    add_test(NAME hardware_profile COMMAND hardware_profile_test)
+  endif()
   # prompt_v6_types_test: which expert-type layouts take the v6 prompt tiles (src/engine/prompt_v6_types.h); plain logic, no device
   if(t STREQUAL "prompt_v6_types_test")
     add_test(NAME prompt_v6_types COMMAND prompt_v6_types_test)

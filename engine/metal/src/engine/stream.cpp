@@ -3,6 +3,7 @@
 #include "stream.h"
 
 #include "arena_budget.h"
+#include "hardware_profile.h"
 
 #include <sys/sysctl.h>
 
@@ -166,7 +167,7 @@ bool ExpertStream::open(const gguf::File& f, const std::vector<std::string>& blo
             lay_[(size_t) l].cls = best;
         }
     }
-    nio_ = std::max(1, env_int("STRATA_METAL_IO_THREADS", 6));
+    nio_ = std::max(1, env_int("STRATA_METAL_IO_THREADS", detect_hardware_profile().io_threads));
     split_ = std::max(1, std::min(8, env_int("STRATA_METAL_READ_SPLIT", 1)));
     // The read-ahead's depth and where its experts wait in the LRU both follow the expert size: small experts take a
     // deeper read-ahead held at the LRU front, and experts big enough that the SSD is the limit take a shallower one
@@ -845,7 +846,7 @@ void ExpertStream::finish_layer() {
         // default 97 rows).
         static const int prefetch_all_min = [] {
             const char* e = std::getenv("STRATA_METAL_PROMPT_PREFETCH_ALL_MIN");
-            return e != nullptr && *e != '\0' ? std::atoi(e) : 97;
+            return e != nullptr && *e != '\0' ? std::atoi(e) : detect_hardware_profile().prompt_prefetch_all_min;
         }();
         if (T >= prefetch_all_min && l + 1 < nl_) {
             bool any = false;
