@@ -28,16 +28,25 @@ on real Asahi Linux hardware yet; check every Linux-only assumption before trust
   git remote -v
   ```
 
-- The branch already contains these changes (newest first at the time of writing):
-  1. Host-only Asahi Linux support and `docs/ASAHI_LINUX.md`.
-  2. Metal engine speed work: adaptive streaming prompt chunks, tiled QSA score scratch,
+- The branch already contains these changes (newest first at the time of writing; run
+  `git log --oneline -20` for the exact current HEAD):
+  1. `2863a50ac` adds the read-only Hy4 IQ2_XXS generated-table CTest guard and documents
+     `-DSTRATA_BUILD_HY4_FLASH_METAL=ON` as experimental/non-default.
+  2. `dd71526e3` adds `engine/metal/src/engine/hardware_profile.h`: a pure, tested Apple
+     chip/RAM profile table. The `apple-small-16gb-v1` profile covers M1–M5 16 GB, keeps the
+     1024 prompt default, caps adaptive prompt chunks at 2048, and feeds the existing IO/prefetch
+     defaults. Explicit `STRATA_METAL_*` variables still override it.
+  3. `1853a249c` makes the Asahi warning immediate in `start-host.mjs` and blocks
+     `strata launch` engine starts/plans while leaving status/list/stop/key commands usable.
+  4. `a07f4402c` host-only Asahi Linux support and `docs/ASAHI_LINUX.md`.
+  5. Metal engine speed work: adaptive streaming prompt chunks, tiled QSA score scratch,
      short-prompt prefetch skip, and releasing standalone prompt scratch between prompts.
-  3. A standalone CPU benchmark comparing Blood, Rust, C++, Swift, Go, JavaScript and Python.
-  4. An opt-in Blood sidecar in the host (`app/host/blood-sidecar/`).
-  5. `engine/blood/arena_budget/`: the engine's expert-arena memory/storage budget planner,
+  6. A standalone CPU benchmark comparing Blood, Rust, C++, Swift, Go, JavaScript and Python.
+  7. An opt-in Blood sidecar in the host (`app/host/blood-sidecar/`).
+  8. `engine/blood/arena_budget/`: the engine's expert-arena memory/storage budget planner,
      rewritten in Blood and linked into the Metal engine through a C ABI, with the old C++
      header kept as a fallback.
-  6. The earlier Strats feature set: Server tab, `/mcp`, fork-only app updates, port
+  9. The earlier Strats feature set: Server tab, `/mcp`, fork-only app updates, port
      separation (The Strats uses 47837, upstream Strata uses 47831), and the Mac bundle.
 
 Check the actual state with `git log --oneline -15` and `git status`. Do not commit these
@@ -65,9 +74,13 @@ The host starts without a control Python process or engine. On Asahi it reports
   `/api/engines/use|remove`, and non-GET `/v1/*` requests.
 - `GET /api/updates/check` reports the engine as unavailable (`canInstall: false`) and never
   offers the upstream Strata desktop app or an engine download.
-- `terminal/setup.py` stops on Asahi Linux with exit code 2 and a message pointing here. The
-  generic `linux-aarch64` backend matrix is unchanged, so NVIDIA DGX Spark (GB10) CUDA
-  support still works on non-Apple ARM64 Linux.
+- `terminal/setup.py` stops on Asahi Linux with exit code 2 and a message pointing here.
+  `strata launch` also refuses an engine start or launch plan through
+  `targets.host_only_launch_reason(vars(args))`; `--status`, `--list-presets`, `--stop`,
+  `--delete-preset` and `--show-key` remain available. The generic `linux-aarch64` backend
+  matrix is unchanged, so NVIDIA DGX Spark (GB10) CUDA support still works on non-Apple ARM64 Linux.
+- `npm run host` prints the same warning before the HTTP server starts, including the fact that
+  unified memory is not a RAM-to-VRAM switch on Linux because the Apple GPU engine backend is absent.
 
 Detection lives in `app/host/server/platform-support.mjs` (`appleSiliconLinux`,
 `hostOnlyStatus`, `stratsAppDataDir`) and `terminal/strata_control/targets.py`
@@ -168,7 +181,8 @@ configuring CMake with the arm64 Ninja (`/opt/homebrew/bin/ninja` here), avoids 
 | `app/host/blood-pilot/` | Small isolated Blood pilot for the API path alias rule. |
 | `terminal/` | Python Terminal, control/setup code (`strata_control/targets.py`, `setup.py`, `serve/`). |
 | `engine/src/`, `engine/include/` | C++ engine core, quantisation, scheduling, CPU/CUDA/HIP/SYCL backends. |
-| `engine/metal/` | Apple Metal engine (`src/engine/window.cpp`, `stream.cpp`, `arena_budget.h`, kernels, tests). Only builds on macOS. |
+| `engine/metal/` | Apple Metal engine (`src/engine/window.cpp`, `stream.cpp`, `arena_budget.h`, `hardware_profile.h`, kernels, tests). Only builds on macOS. |
+| `engine/metal/src/engine/hardware_profile.h` | Pure chip/RAM formula table (`apple-small-16gb-v1`, etc.); env vars remain overrides. |
 | `engine/blood/arena_budget/` | Blood rewrite of the expert-arena memory/storage budget planner, exported as a C ABI static library. |
 | `benchmarks/blood-vs-languages/` | Measured CPU comparison of Blood, Rust, C++, Swift, Go, JS and Python. |
 | `docs/` | User and developer docs; specs/plans under `docs/superpowers/`. |
@@ -284,12 +298,17 @@ cmake -S engine/metal -B engine/build-metal-flash -G Ninja \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -DSTRATA_METAL_VERSION=0.1.84-metal \
   -DSTRATA_OWN_CPU_QUANT=ON
-cmake --build engine/build-metal-flash --target arena_budget_test strata -j 8
+cmake --build engine/build-metal-flash --target arena_budget_test hardware_profile_test strata -j 8
 ./engine/build-metal-flash/arena_budget_test
+./engine/build-metal-flash/hardware_profile_test
+ctest --test-dir engine/build-metal-flash \
+  -R 'arena_budget|hardware_profile|hy4_iq2xxs_grid_generated' --output-on-failure
 ```
 
-`engine/metal` needs Apple Metal and will not build on Linux as it stands. Build tests with
-`-DSTRATA_BUILD_TESTS=ON` if you need `ctest`.
+`engine/metal` needs Apple Metal and will not build on Linux as it stands. The pure C++ tests are
+registered with CTest by the Metal CMake project; GPU/model tests still require hardware and model
+files. If CMake picks an old x86_64 Ninja from `PATH`, put `/opt/homebrew/bin` first or pass
+`-DCMAKE_MAKE_PROGRAM=/opt/homebrew/bin/ninja`.
 
 ## Known limits and next steps for the Linux AI
 
