@@ -161,6 +161,11 @@ if(Python3_Interpreter_FOUND)
       --cxx "${CMAKE_OBJCXX_COMPILER}" --runtime "$<TARGET_FILE:mtl_rt>" --runtime-core "$<TARGET_FILE:mtl_rt_core>"
       --build-dir "${CMAKE_BINARY_DIR}/prompt-workspace-test" ${_strata_pw_defines})
   set_tests_properties(prompt_workspace_growth PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+
+  # Hy4 IQ2_XXS tables are generated and checked in; this catches a stale header/Metal table pair.
+  add_test(NAME hy4_iq2xxs_grid_generated
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_hy4_iq2xxs_tables.py" --check
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 if(STRATA_BUILD_HY4_FLASH_METAL)

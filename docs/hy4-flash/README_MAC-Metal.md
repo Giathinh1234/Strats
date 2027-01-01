@@ -19,9 +19,12 @@ One dependency has to be on disk first: **metal-cpp**, Apple's C++ headers for M
 ```sh
 cmake -S engine/metal -B build-metal -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_METAL_ENGINE=ON \
+  -DSTRATA_BUILD_HY4_FLASH_METAL=ON \
   -DMETAL_CPP_DIR=$PWD/metal-cpp
 cmake --build build-metal -j
 ```
+
+`STRATA_BUILD_HY4_FLASH_METAL=ON` is required; the normal Metal engine build does not include this target. This Metal port is still experimental and is not the default `strata launch` family path in this branch.
 
 The Metal build links no ggml and no llama.cpp code: not ggml-cpu, not ggml-base, in any configuration (the old ggml-cpu expert pool, -DSTRATA_OWN_CPU_QUANT=OFF, and the ggml oracle test build, -DSTRATA_BUILD_TESTS=ON, are refused by CMake). The block formats of the hy4-flash engine (the embedding rows, the Q8_0 requantiser of the MTP head, the Metal decoders) are Strata code written from the format description in phaseA-tests/hy4gguf/FORMAT-SPEC.md; the IQ2_XXS value grid is generated from the data file engine/metal/src/hy4flash_gguf/data/iq2xxs_grid.txt by engine/metal/tools/gen_hy4_iq2xxs_tables.py.
 
@@ -141,9 +144,12 @@ The decode ceiling is structural: every token reads about 11.7 GB of weights, 86
 ```sh
 cmake -S engine/metal -B build-metal -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_METAL_ENGINE=ON \
+  -DSTRATA_BUILD_HY4_FLASH_METAL=ON \
   -DMETAL_CPP_DIR=$PWD/metal-cpp
 cmake --build build-metal -j
 ```
+
+必须加 `STRATA_BUILD_HY4_FLASH_METAL=ON`;普通 Metal 引擎构建不包含这个目标。这个 Metal 移植仍是实验性的,在当前分支不是 `strata launch` 的默认模型路径。
 
 Metal 构建不链接任何 ggml 或 llama.cpp 代码:任何配置下都没有 ggml-cpu 与 ggml-base(旧的 ggml-cpu 专家池 -DSTRATA_OWN_CPU_QUANT=OFF 与 ggml 对照测试构建 -DSTRATA_BUILD_TESTS=ON 会被 CMake 拒绝)。hy4-flash 引擎的块格式(嵌入行、MTP 头的 Q8_0 重量化、Metal 解码器)是 Strata 依据 phaseA-tests/hy4gguf/FORMAT-SPEC.md 的格式描述写成的代码;IQ2_XXS 取值网格由数据文件 engine/metal/src/hy4flash_gguf/data/iq2xxs_grid.txt 经 engine/metal/tools/gen_hy4_iq2xxs_tables.py 生成。
 
