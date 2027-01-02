@@ -117,8 +117,13 @@ benchmarks/      OURS: blood-vs-languages CPU study.
 docs/            Start with LINUX_AI_HANDOFF.md and ASAHI_LINUX.md (OURS).
 ```
 
-Model files are **not** in the repo. They live on the macOS side: `~/Documents/Strata/Models/Q2_0/`
-(Qwen3.8-Flash-Next Q2_0, 37.6 GB) — do not download or move them without the owner's permission.
+Model files are **not** in the repo. They are staged next to the repo on this
+drive: `/Strata-Models/` (see its `README.md` for the exact file list, byte
+sizes and provenance). Qwen4-35B-A3B-UD-Q4_K_XL is complete (both shards +
+`.experts` + pack + profile). The Qwen3.8-Flash-Next Q2_0 shards are gone
+(deleted from the Mac on Dec 31, not recovered per the owner's choice); only
+its support files (pack, drafter, vocabs) are staged. Do not download or move
+model files without the owner's permission.
 
 ---
 
